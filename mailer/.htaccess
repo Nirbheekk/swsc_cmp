@@ -1,0 +1,2 @@
+# Deny direct web access to the PHPMailer library
+Require all denied

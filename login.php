@@ -3,6 +3,7 @@ include 'includes/db.php';
 $pageTitle = "Login - SWSC Portal";
 
 if ($_SERVER['REQUEST_METHOD'] == 'POST') {
+    csrfCheck();
     $email = trim($_POST['email'] ?? '');
     $password = $_POST['password'] ?? '';
 
@@ -14,6 +15,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
     if ($result->num_rows == 1) {
         $user = $result->fetch_assoc();
         if (verifyPassword($password, $user['password'], $user['user_id'], $conn)) {
+            session_regenerate_id(true); // prevent session fixation
             $_SESSION['user_id'] = $user['user_id'];
             $_SESSION['full_name'] = $user['full_name'];
             $_SESSION['role'] = $user['role'];
@@ -44,6 +46,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         <h5 class="text-center mb-4">Login to Your Account</h5>
         <?php if(isset($error)): ?><div class="alert alert-danger"><?php echo $error; ?></div><?php endif; ?>
         <form method="POST">
+          <?php echo csrfField(); ?>
           <div class="mb-3">
             <label>Email</label>
             <input type="email" name="email" class="form-control" value="<?php echo e($_POST['email'] ?? ''); ?>" required>

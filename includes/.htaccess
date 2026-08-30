@@ -1,0 +1,2 @@
+# Deny direct web access to library/include files
+Require all denied

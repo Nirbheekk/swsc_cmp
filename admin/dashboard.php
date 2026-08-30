@@ -77,6 +77,9 @@ $recent = $conn->query("SELECT c.*, u.full_name, u.role, u.email, cat.category_n
     </tr>
   </thead>
   <tbody>
+    <?php if ($recent->num_rows === 0): ?>
+      <tr><td colspan="8" class="text-center text-muted py-4">No complaints submitted yet.</td></tr>
+    <?php endif; ?>
     <?php while($row = $recent->fetch_assoc()): ?>
     <tr>
       <td><?php echo $row['tracking_id']; ?></td>

@@ -21,7 +21,10 @@
       <ul class="navbar-nav ms-auto">
         <li class="nav-item"><a class="nav-link" href="../index.php">Home</a></li>
         <li class="nav-item"><a class="nav-link" href="../track.php">Track Complaint</a></li>
-        <?php if(isset($_SESSION['user_id'])): ?>
+        <?php if(isset($_SESSION['user_id']) && isset($_SESSION['role'])): ?>
+          <li class="nav-item">
+            <a class="nav-link" href="../<?php echo $_SESSION['role']; ?>/dashboard.php"><i class="bi bi-speedometer2"></i> Dashboard</a>
+          </li>
           <li class="nav-item"><a class="nav-link" href="../logout.php">Logout (<?php echo e($_SESSION['full_name']); ?>)</a></li>
         <?php else: ?>
           <li class="nav-item"><a class="nav-link" href="../login.php">Login</a></li>

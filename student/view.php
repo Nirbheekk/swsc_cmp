@@ -35,6 +35,9 @@ $result = $conn->query("SELECT c.*, cat.category_name FROM complaints c
     </tr>
   </thead>
   <tbody>
+    <?php if ($result->num_rows === 0): ?>
+      <tr><td colspan="8" class="text-center text-muted py-4">You haven't submitted any complaints yet. <a href="complaint.php">Submit one now</a>.</td></tr>
+    <?php endif; ?>
     <?php while($row = $result->fetch_assoc()): ?>
     <tr>
       <td><strong><?php echo $row['tracking_id']; ?></strong></td>
@@ -45,16 +48,17 @@ $result = $conn->query("SELECT c.*, cat.category_name FROM complaints c
       <td><?php echo date('d M Y', strtotime($row['created_at'])); ?></td>
       <td><?php echo $row['is_anonymous'] ? '<span class="badge bg-dark">Yes</span>' : '<span class="badge bg-light text-dark">No</span>'; ?></td>
             <td>
+        <a href="../complaint_detail.php?id=<?php echo $row['complaint_id']; ?>" class="btn btn-sm btn-info mb-1"><i class="bi bi-eye"></i> Detail</a>
         <?php if($row['status'] == 'Pending'): ?>
           <a href="../edit_complaint.php?id=<?php echo $row['complaint_id']; ?>" 
              class="btn btn-sm btn-warning mb-1">
             <i class="bi bi-pencil"></i> Edit
           </a>
-          <a href="../delete_complaint.php?id=<?php echo $row['complaint_id']; ?>" 
-             class="btn btn-sm btn-danger" 
-             onclick="return confirm('Are you sure you want to delete this complaint?')">
-            <i class="bi bi-trash"></i> Delete
-          </a>
+          <form method="POST" action="../delete_complaint.php" class="d-inline" onsubmit="return confirm('Are you sure you want to delete this complaint?')">
+            <?php echo csrfField(); ?>
+            <input type="hidden" name="id" value="<?php echo $row['complaint_id']; ?>">
+            <button type="submit" class="btn btn-sm btn-danger mb-1"><i class="bi bi-trash"></i> Delete</button>
+          </form>
         <?php else: ?>
           <span class="text-muted small">Locked</span>
         <?php endif; ?>

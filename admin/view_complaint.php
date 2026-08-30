@@ -6,6 +6,7 @@ $pageTitle = "View Complaint";
 $id = (int)($_GET['id'] ?? 0);
 
 if ($_SERVER['REQUEST_METHOD'] == 'POST') {
+    csrfCheck();
     $status = $_POST['status'] ?? 'Pending';
     $remarks = trim($_POST['resolution_remarks'] ?? '');
     $validStatuses = ['Pending', 'Under Review', 'In Progress', 'Resolved', 'Rejected'];
@@ -89,6 +90,7 @@ $comp = $result->fetch_assoc();
   <hr>
   <h5>Update Status</h5>
   <form method="POST">
+    <?php echo csrfField(); ?>
     <div class="row">
       <div class="col-md-4">
         <label>Status</label>

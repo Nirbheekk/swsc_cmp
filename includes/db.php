@@ -56,12 +56,23 @@ function verifyPassword($password, $storedHash, $userId = null, $conn = null) {
 
 function generateTrackingId($conn) {
     $prefix = 'CMP-';
-    $stmt = $conn->prepare("SELECT COUNT(*) as total FROM complaints");
-    $stmt->execute();
-    $result = $stmt->get_result();
-    $row = $result->fetch_assoc();
-    $next = $row['total'] + 1;
-    return $prefix . str_pad($next, 3, '0', STR_PAD_LEFT);
+    for ($i = 0; $i < 5; $i++) {
+        $stmt = $conn->prepare("SELECT MAX(complaint_id) as max_id FROM complaints");
+        $stmt->execute();
+        $row = $stmt->get_result()->fetch_assoc();
+        $next = (int)$row['max_id'] + 1;
+        $tracking = $prefix . str_pad($next, 3, '0', STR_PAD_LEFT);
+
+        // Guard against collisions (e.g. after deletions)
+        $check = $conn->prepare("SELECT complaint_id FROM complaints WHERE tracking_id = ?");
+        $check->bind_param('s', $tracking);
+        $check->execute();
+        if ($check->get_result()->num_rows === 0) {
+            return $tracking;
+        }
+    }
+    // Extreme fallback (should never happen) - random unique suffix
+    return $prefix . strtoupper(substr(uniqid(), -6));
 }
 
 function getStatusBadge($status) {
@@ -99,6 +110,67 @@ function checkRole($allowedRoles) {
         header("Location: ../index.php");
         exit();
     }
+}
+
+// ============================================================
+// CSRF PROTECTION
+// ============================================================
+
+/** Get (and lazily create) the session CSRF token */
+function csrfToken() {
+    if (empty($_SESSION['csrf_token'])) {
+        $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+    }
+    return $_SESSION['csrf_token'];
+}
+
+/** Print a hidden CSRF field to embed in forms */
+function csrfField() {
+    return '<input type="hidden" name="csrf_token" value="' . e(csrfToken()) . '">';
+}
+
+/** Validate the submitted CSRF token against the session token */
+function csrfCheck() {
+    $token = $_POST['csrf_token'] ?? ($_GET['csrf_token'] ?? '');
+    if (empty($_SESSION['csrf_token']) || !hash_equals($_SESSION['csrf_token'], (string)$token)) {
+        http_response_code(403);
+        die('Invalid security token. Please go back, reload the page and try again.');
+    }
+    return true;
+}
+
+// ============================================================
+// IMAGE UPLOAD HANDLING
+// ============================================================
+
+/**
+ * Validate and store an uploaded image.
+ * Returns the stored path on success, null if no file uploaded, false on rejection.
+ */
+function saveUploadedImage($fileKey, $destDir) {
+    if (empty($_FILES[$fileKey]['name']) || ($_FILES[$fileKey]['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+        return null;
+    }
+    $file = $_FILES[$fileKey];
+
+    if ($file['size'] > 2 * 1024 * 1024) {
+        return false; // bigger than 2MB
+    }
+
+    $allowed = ['jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png', 'gif' => 'image/gif', 'webp' => 'image/webp'];
+    $ext = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
+    $mime = (new finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name']);
+
+    if (!isset($allowed[$ext]) || $allowed[$ext] !== $mime) {
+        return false; // not an allowed image type
+    }
+
+    $destDir = rtrim($destDir, '/');
+    if (!is_dir($destDir)) {
+        mkdir($destDir, 0775, true);
+    }
+    $target = $destDir . '/' . time() . '_' . bin2hex(random_bytes(6)) . '.' . $ext;
+    return move_uploaded_file($file['tmp_name'], $target) ? $target : false;
 }
 
 // ============================================================

@@ -16,6 +16,7 @@ if ($result->num_rows != 1) {
 $user = $result->fetch_assoc();
 
 if ($_SERVER['REQUEST_METHOD'] == 'POST') {
+    csrfCheck();
     $password = $_POST['password'] ?? '';
     if (strlen($password) >= 6) {
         $hashed = hashPassword($password);
@@ -45,6 +46,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         <?php if(isset($success)): ?><div class="alert alert-success"><?php echo $success; ?></div><?php endif; ?>
         <?php if(isset($error)): ?><div class="alert alert-danger"><?php echo $error; ?></div><?php endif; ?>
         <form method="POST">
+          <?php echo csrfField(); ?>
           <div class="mb-3">
             <label>New Password</label>
             <input type="password" name="password" class="form-control" required minlength="6">

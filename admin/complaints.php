@@ -4,15 +4,38 @@ checkRole('admin');
 $pageTitle = "All Complaints";
 
 $where = "1=1";
-if (isset($_GET['status']) && $_GET['status']) $where .= " AND c.status='".$conn->real_escape_string($_GET['status'])."'";
-if (isset($_GET['priority']) && $_GET['priority']) $where .= " AND c.priority='".$conn->real_escape_string($_GET['priority'])."'";
-if (isset($_GET['role']) && $_GET['role']) $where .= " AND u.role='".$conn->real_escape_string($_GET['role'])."'";
+$params = [];
+$types = '';
+$validStatuses = ['Pending', 'Under Review', 'In Progress', 'Resolved', 'Rejected'];
+$validPriorities = ['High', 'Medium', 'Low'];
+$validRoles = ['student', 'teacher'];
+
+if (isset($_GET['status']) && in_array($_GET['status'], $validStatuses)) {
+    $where .= " AND c.status=?";
+    $params[] = $_GET['status'];
+    $types .= 's';
+}
+if (isset($_GET['priority']) && in_array($_GET['priority'], $validPriorities)) {
+    $where .= " AND c.priority=?";
+    $params[] = $_GET['priority'];
+    $types .= 's';
+}
+if (isset($_GET['role']) && in_array($_GET['role'], $validRoles)) {
+    $where .= " AND u.role=?";
+    $params[] = $_GET['role'];
+    $types .= 's';
+}
 
 $sql = "SELECT c.*, u.full_name, u.role, u.email, cat.category_name FROM complaints c 
         LEFT JOIN users u ON c.user_id = u.user_id 
         LEFT JOIN categories cat ON c.category_id = cat.category_id 
         WHERE $where ORDER BY c.created_at DESC";
-$result = $conn->query($sql);
+$stmt = $conn->prepare($sql);
+if ($types !== '') {
+    $stmt->bind_param($types, ...$params);
+}
+$stmt->execute();
+$result = $stmt->get_result();
 ?>
 <?php include '../includes/header.php'; ?>
 
@@ -47,6 +70,7 @@ $result = $conn->query($sql);
   <div class="col-md-3">
     <button type="submit" class="btn btn-primary"><i class="bi bi-funnel"></i> Filter</button>
     <a href="complaints.php" class="btn btn-secondary">Reset</a>
+    <a href="export.php?<?php echo http_build_query(array_filter($_GET, fn($v) => $v !== '')); ?>" class="btn btn-outline-success"><i class="bi bi-download"></i> Export CSV</a>
   </div>
 </form>
 
@@ -64,6 +88,9 @@ $result = $conn->query($sql);
     </tr>
   </thead>
   <tbody>
+    <?php if ($result->num_rows === 0): ?>
+      <tr><td colspan="8" class="text-center text-muted py-4">No complaints found.</td></tr>
+    <?php endif; ?>
     <?php while($row = $result->fetch_assoc()): ?>
     <tr>
       <td><?php echo e($row['tracking_id']); ?></td>

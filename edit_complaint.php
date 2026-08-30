@@ -32,6 +32,7 @@ if ($comp['status'] != 'Pending') {
 
 // Handle update
 if ($_SERVER['REQUEST_METHOD'] == 'POST') {
+    csrfCheck();
     $cat = (int)$_POST['category_id'];
     $title = trim($_POST['title']);
     $desc = trim($_POST['description']);
@@ -41,29 +42,31 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 
     // Handle new image upload (keep old image by default)
     $imagePath = $comp['image_path'];
-    if (!empty($_FILES['image']['name']) && $_FILES['image']['error'] === UPLOAD_ERR_OK) {
-        // Delete old image
-        if ($comp['image_path'] && file_exists($comp['image_path'])) {
-            unlink($comp['image_path']);
-        }
-        $target = 'uploads/' . time() . '_' . basename($_FILES['image']['name']);
-        if (move_uploaded_file($_FILES['image']['tmp_name'], $target)) {
-            $imagePath = $target;
-        }
-    }
-
-    $stmt = $conn->prepare("UPDATE complaints SET category_id = ?, title = ?, description = ?, priority = ?, is_anonymous = ?, image_path = ? WHERE complaint_id = ? AND user_id = ?");
-    $stmt->bind_param('isssisii', $cat, $title, $desc, $priority, $anonymous, $imagePath, $id, $uid);
-
-    if ($stmt->execute()) {
-        // Notify the submitter about the update (skipped for anonymous complaints)
-        if (!$anonymous) {
-            notifyUserComplaintUpdated($_SESSION['email'], $_SESSION['full_name'], $comp['tracking_id'], $title);
-        }
-        $_SESSION['success'] = "Complaint updated successfully!";
-        redirectBack($role);
+    $newImg = saveUploadedImage('image', 'uploads');
+    if ($newImg === false) {
+        $error = "Invalid file. Upload a JPEG, PNG, GIF or WebP image up to 2MB.";
     } else {
-        $error = "Error: " . $conn->error;
+        if ($newImg) {
+            // Delete old image
+            if ($comp['image_path'] && file_exists($comp['image_path'])) {
+                unlink($comp['image_path']);
+            }
+            $imagePath = $newImg;
+        }
+
+        $stmt = $conn->prepare("UPDATE complaints SET category_id = ?, title = ?, description = ?, priority = ?, is_anonymous = ?, image_path = ? WHERE complaint_id = ? AND user_id = ?");
+        $stmt->bind_param('isssisii', $cat, $title, $desc, $priority, $anonymous, $imagePath, $id, $uid);
+
+        if ($stmt->execute()) {
+            // Notify the submitter about the update (skipped for anonymous complaints)
+            if (!$anonymous) {
+                notifyUserComplaintUpdated($_SESSION['email'], $_SESSION['full_name'], $comp['tracking_id'], $title);
+            }
+            $_SESSION['success'] = "Complaint updated successfully!";
+            redirectBack($role);
+        } else {
+            $error = "Error: " . $conn->error;
+        }
     }
 }
 
@@ -91,6 +94,7 @@ $pageTitle = "Edit Complaint";
         <?php if(isset($error)): ?><div class="alert alert-danger"><?php echo $error; ?></div><?php endif; ?>
         
         <form method="POST" enctype="multipart/form-data">
+          <?php echo csrfField(); ?>
           <div class="mb-3">
             <label>Category</label>
             <select name="category_id" class="form-select" required>

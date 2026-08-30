@@ -3,6 +3,7 @@ include 'includes/db.php';
 $pageTitle = "Forgot Password";
 
 if ($_SERVER['REQUEST_METHOD'] == 'POST') {
+    csrfCheck();
     $email = trim($_POST['email'] ?? '');
     $info = "If an account exists with that email, a reset link has been sent.";
 
@@ -45,6 +46,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         <?php if(isset($success)): ?><div class="alert alert-success"><?php echo $success; ?></div><?php endif; ?>
         <?php if(isset($error)): ?><div class="alert alert-danger"><?php echo $error; ?></div><?php endif; ?>
         <form method="POST">
+          <?php echo csrfField(); ?>
           <div class="mb-3">
             <label>Enter your email</label>
             <input type="email" name="email" class="form-control" required>

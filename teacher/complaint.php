@@ -4,6 +4,7 @@ checkRole('teacher');
 $pageTitle = "Teacher Complaint";
 
 if ($_SERVER['REQUEST_METHOD'] == 'POST') {
+    csrfCheck();
     $cat = (int)($_POST['category_id'] ?? 0);
     $title = trim($_POST['title'] ?? '');
     $desc = trim($_POST['description'] ?? '');
@@ -14,30 +15,27 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 
     if (!in_array($priority, ['Low', 'Medium', 'High'])) $priority = 'Medium';
 
-    $imgPath = null;
-    if (!empty($_FILES['image']['name']) && $_FILES['image']['error'] === UPLOAD_ERR_OK) {
-        $target = '../uploads/' . time() . '_' . basename($_FILES['image']['name']);
-        if (move_uploaded_file($_FILES['image']['tmp_name'], $target)) {
-            $imgPath = $target;
-        }
-    }
-
-    $stmt = $conn->prepare("INSERT INTO complaints (tracking_id, user_id, category_id, title, description, image_path, priority, is_anonymous) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
-    $stmt->bind_param('siissssi', $tracking, $uid, $cat, $title, $desc, $imgPath, $priority, $anonymous);
-
-    if ($stmt->execute()) {
-        $success = "Complaint submitted! Tracking ID: <strong>" . e($tracking) . "</strong>";
-
-        if (!$anonymous) {
-            $catName = '';
-            $catRes = $conn->query("SELECT category_name FROM categories WHERE category_id=$cat");
-            if ($catRes && $catRes->num_rows) $catName = $catRes->fetch_assoc()['category_name'];
-            notifyUserNewComplaint($_SESSION['email'], $_SESSION['full_name'], $tracking, $title, $priority, $catName);
-        }
-
-        notifyAdminNewComplaint($tracking, $title, $priority);
+    $imgPath = saveUploadedImage('image', '../uploads');
+    if ($imgPath === false) {
+        $error = "Invalid file. Upload a JPEG, PNG, GIF or WebP image up to 2MB.";
     } else {
-        $error = "Error: " . $conn->error;
+        $stmt = $conn->prepare("INSERT INTO complaints (tracking_id, user_id, category_id, title, description, image_path, priority, is_anonymous) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+        $stmt->bind_param('siissssi', $tracking, $uid, $cat, $title, $desc, $imgPath, $priority, $anonymous);
+
+        if ($stmt->execute()) {
+            $success = "Complaint submitted! Tracking ID: <strong>" . e($tracking) . "</strong>";
+
+            if (!$anonymous) {
+                $catName = '';
+                $catRes = $conn->query("SELECT category_name FROM categories WHERE category_id=$cat");
+                if ($catRes && $catRes->num_rows) $catName = $catRes->fetch_assoc()['category_name'];
+                notifyUserNewComplaint($_SESSION['email'], $_SESSION['full_name'], $tracking, $title, $priority, $catName);
+            }
+
+            notifyAdminNewComplaint($tracking, $title, $priority);
+        } else {
+            $error = "Error: " . $conn->error;
+        }
     }
 }
 
@@ -52,6 +50,7 @@ $cats = $conn->query("SELECT * FROM categories");
 
 <div class="card p-4 mt-3">
   <form method="POST" enctype="multipart/form-data">
+    <?php echo csrfField(); ?>
     <div class="mb-3">
       <label>Category</label>
       <select name="category_id" class="form-select" required>

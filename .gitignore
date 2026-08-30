@@ -1,6 +1,7 @@
-# Ignore runtime uploads (keep the folder via .gitkeep)
+# Ignore runtime uploads (keep the folder + its protection .htaccess)
 uploads/*
 !uploads/.gitkeep
+!uploads/.htaccess
 
 # Ignore empty leftover folders
 uplodes/

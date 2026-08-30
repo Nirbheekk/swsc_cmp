@@ -9,11 +9,20 @@ if (!isset($_SESSION['user_id'])) {
 
 $uid = $_SESSION['user_id'];
 $role = $_SESSION['role'];
-$id = (int)$_GET['id'];
 
-// Get the complaint
-$sql = "SELECT * FROM complaints WHERE complaint_id=$id AND user_id=$uid";
-$result = $conn->query($sql);
+if ($_SERVER['REQUEST_METHOD'] != 'POST') {
+    header("Location: index.php");
+    exit();
+}
+csrfCheck();
+
+$id = (int)($_POST['id'] ?? 0);
+
+// Get the complaint (only the owner)
+$stmt = $conn->prepare("SELECT * FROM complaints WHERE complaint_id = ? AND user_id = ?");
+$stmt->bind_param('ii', $id, $uid);
+$stmt->execute();
+$result = $stmt->get_result();
 
 if ($result->num_rows != 1) {
     $_SESSION['error'] = "Complaint not found or you don't have permission!";
@@ -34,7 +43,9 @@ if ($comp['image_path'] && file_exists($comp['image_path'])) {
 }
 
 // Delete from database
-$conn->query("DELETE FROM complaints WHERE complaint_id=$id");
+$del = $conn->prepare("DELETE FROM complaints WHERE complaint_id = ? AND user_id = ?");
+$del->bind_param('ii', $id, $uid);
+$del->execute();
 
 $_SESSION['success'] = "Complaint deleted successfully!";
 redirectBack($role);

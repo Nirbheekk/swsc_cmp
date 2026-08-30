@@ -3,14 +3,25 @@ include 'includes/db.php';
 $pageTitle = "Track Complaint";
 
 $complaint = null;
+
+// Accept both POST (form) and GET (?tracking_id=) for shareable links
 if ($_SERVER['REQUEST_METHOD'] == 'POST') {
-    $tid = $conn->real_escape_string($_POST['tracking_id']);
+    csrfCheck();
+    $tid = trim($_POST['tracking_id'] ?? '');
+} else {
+    $tid = trim($_GET['tracking_id'] ?? '');
+}
+
+if ($tid !== '') {
     $sql = "SELECT c.*, cat.category_name, u.full_name 
             FROM complaints c 
             LEFT JOIN categories cat ON c.category_id = cat.category_id
             LEFT JOIN users u ON c.user_id = u.user_id
-            WHERE c.tracking_id = '$tid'";
-    $result = $conn->query($sql);
+            WHERE c.tracking_id = ?";
+    $stmt = $conn->prepare($sql);
+    $stmt->bind_param('s', $tid);
+    $stmt->execute();
+    $result = $stmt->get_result();
     $complaint = $result->fetch_assoc();
 }
 ?>
@@ -29,8 +40,9 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
       <div class="card p-4 shadow">
         <h3 class="text-center text-primary"><i class="bi bi-search"></i> Track Your Complaint</h3>
         <form method="POST" class="mt-3">
+          <?php echo csrfField(); ?>
           <div class="input-group mb-3">
-            <input type="text" name="tracking_id" class="form-control" placeholder="Enter Tracking ID (e.g. CMP-001)" required>
+            <input type="text" name="tracking_id" class="form-control" placeholder="Enter Tracking ID (e.g. CMP-001)" value="<?php echo e($tid ?? ''); ?>" required>
             <button class="btn btn-primary" type="submit">Track</button>
           </div>
         </form>
@@ -50,7 +62,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
               <img src="<?php echo e($complaint['image_path']); ?>" class="complaint-img img-fluid mt-2">
             <?php endif; ?>
           </div>
-        <?php elseif($_SERVER['REQUEST_METHOD'] == 'POST'): ?>
+        <?php elseif($tid !== ''): ?>
           <div class="alert alert-warning">No complaint found with that Tracking ID.</div>
         <?php endif; ?>
         
