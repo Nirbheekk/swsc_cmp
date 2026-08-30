@@ -1,0 +1,67 @@
+<?php
+include '../includes/db.php';
+checkRole('student');
+$pageTitle = "My Complaints";
+
+// Show success/error messages
+$success = isset($_SESSION['success']) ? $_SESSION['success'] : null;
+$error = isset($_SESSION['error']) ? $_SESSION['error'] : null;
+unset($_SESSION['success'], $_SESSION['error']);
+
+$uid = $_SESSION['user_id'];
+$result = $conn->query("SELECT c.*, cat.category_name FROM complaints c 
+                      LEFT JOIN categories cat ON c.category_id = cat.category_id 
+                      WHERE c.user_id=$uid ORDER BY c.created_at DESC");
+?>
+<?php include '../includes/header.php'; ?>
+
+<h3><i class="bi bi-list-check"></i> My Complaints</h3>
+<a href="complaint.php" class="btn btn-primary btn-sm mb-3"><i class="bi bi-plus"></i> New Complaint</a>
+
+<?php if($success): ?><div class="alert alert-success"><?php echo $success; ?></div><?php endif; ?>
+<?php if($error): ?><div class="alert alert-danger"><?php echo $error; ?></div><?php endif; ?>
+
+<table class="table table-bordered table-hover bg-white">
+  <thead class="table-primary">
+    <tr>
+      <th>Tracking ID</th>
+      <th>Title</th>
+      <th>Category</th>
+      <th>Priority</th>
+      <th>Status</th>
+      <th>Date</th>
+      <th>Anonymous</th>
+      <th>Action</th>
+    </tr>
+  </thead>
+  <tbody>
+    <?php while($row = $result->fetch_assoc()): ?>
+    <tr>
+      <td><strong><?php echo $row['tracking_id']; ?></strong></td>
+      <td><?php echo $row['title']; ?></td>
+      <td><?php echo $row['category_name']; ?></td>
+      <td><?php echo getPriorityBadge($row['priority']); ?></td>
+      <td><?php echo getStatusBadge($row['status']); ?></td>
+      <td><?php echo date('d M Y', strtotime($row['created_at'])); ?></td>
+      <td><?php echo $row['is_anonymous'] ? '<span class="badge bg-dark">Yes</span>' : '<span class="badge bg-light text-dark">No</span>'; ?></td>
+            <td>
+        <?php if($row['status'] == 'Pending'): ?>
+          <a href="../edit_complaint.php?id=<?php echo $row['complaint_id']; ?>" 
+             class="btn btn-sm btn-warning mb-1">
+            <i class="bi bi-pencil"></i> Edit
+          </a>
+          <a href="../delete_complaint.php?id=<?php echo $row['complaint_id']; ?>" 
+             class="btn btn-sm btn-danger" 
+             onclick="return confirm('Are you sure you want to delete this complaint?')">
+            <i class="bi bi-trash"></i> Delete
+          </a>
+        <?php else: ?>
+          <span class="text-muted small">Locked</span>
+        <?php endif; ?>
+      </td>
+    </tr>
+    <?php endwhile; ?>
+  </tbody>
+</table>
+
+<?php include '../includes/footer.php'; ?>
