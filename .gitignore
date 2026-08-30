@@ -9,3 +9,6 @@ uplodes/
 # Local web-server logs and mail error logs
 *.log
 logs/
+
+# Local email credentials - never push your App Password to a repo
+includes/mail_config.php

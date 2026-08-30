@@ -5,6 +5,12 @@ define('DB_PASS', '');
 define('DB_NAME', 'swsc_cmp_db');
 
 require_once __DIR__ . '/mail_config.php';
+if (file_exists(__DIR__ . '/mail_config.php')) {
+    require_once __DIR__ . '/mail_config.php';
+} else {
+    // Fresh installs fall back to the placeholder template (no secrets committed)
+    require_once __DIR__ . '/mail_config.example.php';
+}
 
 // Set mysqli to throw exceptions on errors so bad SQL fails loudly
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
