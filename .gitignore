@@ -6,5 +6,6 @@ uploads/*
 # Ignore empty leftover folders
 uplodes/
 
-# Local web-server logs
+# Local web-server logs and mail error logs
 *.log
+logs/

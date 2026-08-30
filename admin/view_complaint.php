@@ -26,11 +26,15 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                 WHERE c.complaint_id=$id";
     $compData = $conn->query($compSql)->fetch_assoc();
 
+    $mailOk = true;
     if (!$compData['is_anonymous'] && !empty($compData['email'])) {
-        notifyUserStatusChange($compData['email'], $compData['full_name'], $compData['tracking_id'], $compData['title'], $status, $remarks);
+        $mailOk = notifyUserStatusChange($compData['email'], $compData['full_name'], $compData['tracking_id'], $compData['title'], $status, $remarks);
     }
 
     $success = "Complaint updated successfully!";
+    if (!$mailOk) {
+        $mailWarn = "Status updated, but the email notification could <strong>not</strong> be sent to " . e($compData['email']) . ". Check <code>logs/mail_errors.log</code> or use the <a href='mail_test.php'>Email Settings page</a>.";
+    }
 }
 
 $sql = "SELECT c.*, u.full_name, u.email, u.phone, u.role, cat.category_name FROM complaints c 
@@ -49,6 +53,10 @@ $comp = $result->fetch_assoc();
 <h3><i class="bi bi-eye"></i> Complaint Details</h3>
 
 <?php if(isset($success)): ?><div class="alert alert-success"><?php echo $success; ?></div><?php endif; ?>
+<?php if(isset($mailWarn)): ?><div class="alert alert-warning"><i class="bi bi-envelope-exclamation"></i> <?php echo $mailWarn; ?></div><?php endif; ?>
+<?php if(isset($comp['is_anonymous']) && $comp['is_anonymous']): ?>
+  <div class="alert alert-info"><i class="bi bi-incognito"></i> This complaint was submitted <strong>anonymously</strong>, so no status email is sent to the submitter.</div>
+<?php endif; ?>
 
 <div class="card p-4">
   <div class="row">

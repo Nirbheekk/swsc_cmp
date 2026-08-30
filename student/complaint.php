@@ -26,14 +26,20 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
             $success = "Complaint submitted! Your Tracking ID is: <strong>" . e($tracking) . "</strong>";
 
             // Notify the submitter (unless anonymous) with confirmation
+            $mailOk = true;
             if (!$anonymous) {
                 $catName = '';
                 $catRes = $conn->query("SELECT category_name FROM categories WHERE category_id=$cat");
                 if ($catRes && $catRes->num_rows) $catName = $catRes->fetch_assoc()['category_name'];
-                notifyUserNewComplaint($_SESSION['email'], $_SESSION['full_name'], $tracking, $title, $priority, $catName);
+                $mailOk = notifyUserNewComplaint($_SESSION['email'], $_SESSION['full_name'], $tracking, $title, $priority, $catName);
             }
 
-            notifyAdminNewComplaint($tracking, $title, $priority);
+            if (!notifyAdminNewComplaint($tracking, $title, $priority)) {
+                $mailOk = false;
+            }
+            if (!$mailOk) {
+                $mailNote = "Your complaint was saved, but the notification email could not be sent. Check the mail settings in <code>includes/mail_config.php</code>.";
+            }
         } else {
             $error = "Error: " . $conn->error;
         }
@@ -47,6 +53,7 @@ $cats = $conn->query("SELECT * FROM categories");
 <h3><i class="bi bi-plus-circle"></i> Submit New Complaint</h3>
 
 <?php if(isset($success)): ?><div class="alert alert-success"><?php echo $success; ?></div><?php endif; ?>
+<?php if(isset($mailNote)): ?><div class="alert alert-warning"><i class="bi bi-envelope-exclamation"></i> <?php echo $mailNote; ?></div><?php endif; ?>
 <?php if(isset($error)): ?><div class="alert alert-danger"><?php echo $error; ?></div><?php endif; ?>
 
 <div class="card p-4 mt-3">

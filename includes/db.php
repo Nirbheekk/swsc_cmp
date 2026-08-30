@@ -224,6 +224,7 @@ function emailTemplate($title, $intro, $bodyHtml, $buttonText = '', $buttonUrl =
 /**
  * Core email sender using PHPMailer + SMTP.
  * Falls back to PHP mail() if PHPMailer is unavailable or SMTP fails.
+ * Every failure is written to logs/mail_errors.log for diagnosis.
  */
 function sendEmail($to, $subject, $body) {
     require_once __DIR__ . '/../mailer/PHPMailer.php';
@@ -249,6 +250,7 @@ function sendEmail($to, $subject, $body) {
             }
         }
         if (count($mail->getToAddresses()) === 0) {
+            logMailFailure($to, $subject, 'No valid recipient addresses.');
             return false;
         }
 
@@ -258,14 +260,47 @@ function sendEmail($to, $subject, $body) {
         $mail->Body    = $body;
         $mail->AltBody = preg_replace('/<[^>]+>/', '', $body);
 
-        return $mail->send();
+        if (!$mail->send()) {
+            logMailFailure($to, $subject, $mail->ErrorInfo ?: 'send() returned false');
+            return false;
+        }
+        return true;
     } catch (\PHPMailer\PHPMailer\Exception $e) {
+        $err = $mail->ErrorInfo ?: $e->getMessage();
+        logMailFailure($to, $subject, $err);
+
         // SMTP unavailable -> fall back to PHP mail() (requires local sendmail config)
         $headers = "MIME-Version: 1.0" . "\r\n";
         $headers .= "Content-type:text/html;charset=UTF-8" . "\r\n";
         $headers .= "From: " . MAIL_FROM_NAME . " <" . MAIL_FROM . ">" . "\r\n";
-        return @mail($to, $subject, $body, $headers);
+        $sent = @mail($to, $subject, $body, $headers);
+        if (!$sent) {
+            logMailFailure($to, $subject, 'PHP mail() fallback also failed (no sendmail configured).');
+            return false;
+        }
+        return true;
     }
+}
+
+/** Append a failed-send line to logs/mail_errors.log */
+function logMailFailure($to, $subject, $error) {
+    $dir = __DIR__ . '/../logs';
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0775, true);
+    }
+    $line = '[' . date('Y-m-d H:i:s') . "] To: $to | Subject: $subject | Error: $error" . PHP_EOL;
+    @file_put_contents($dir . '/mail_errors.log', $line, FILE_APPEND);
+}
+
+/** Return the most recent mail error log lines (for the admin test page) */
+function lastMailErrors($lines = 20) {
+    $file = __DIR__ . '/../logs/mail_errors.log';
+    if (!is_file($file)) {
+        return [];
+    }
+    $content = file_get_contents($file);
+    $arr = array_filter(array_map('trim', explode(PHP_EOL, $content)));
+    return array_slice($arr, -$lines);
 }
 
 /** Send welcome email after account registration */

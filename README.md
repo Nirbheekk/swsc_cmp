@@ -50,7 +50,10 @@ Built with **PHP 8**, **MySQL (MariaDB)**, and **Bootstrap 5**. Email is sent vi
 
 5. **Open the portal**: <http://localhost/swsc_cmp>
 
-> No emails? The portal will not crash — it gracefully falls back to PHP `mail()`. Configure `sendmail.ini` in XAMPP if you are not using SMTP.
+> **No emails? Don't guess — check:**
+> 1. Open the portal as **Admin → Admin Dashboard → Email Settings** and hit **Send Test Email**. It shows the SMTP result immediately.
+> 2. Failed sends are logged in `logs/mail_errors.log` with the real reason (e.g. `SMTP Error: Could not authenticate.`).
+> 3. Likely cause: `MAIL_PASSWORD` is empty in `includes/mail_config.php`, or the complaint was submitted **anonymously** (anonymous complaints intentionally send no emails).
 
 ---
 

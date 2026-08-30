@@ -60,6 +60,7 @@ $recent = $conn->query("SELECT c.*, u.full_name, u.role, u.email, cat.category_n
 
 <div class="mt-4">
   <a href="complaints.php" class="btn btn-dark"><i class="bi bi-list"></i> Manage All Complaints</a>
+  <a href="mail_test.php" class="btn btn-outline-primary"><i class="bi bi-envelope"></i> Email Settings</a>
 </div>
 
 <h5 class="mt-4">Recent Complaints</h5>
