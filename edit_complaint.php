@@ -33,28 +33,33 @@ if ($comp['status'] != 'Pending') {
 // Handle update
 if ($_SERVER['REQUEST_METHOD'] == 'POST') {
     $cat = (int)$_POST['category_id'];
-    $title = $conn->real_escape_string($_POST['title']);
-    $desc = $conn->real_escape_string($_POST['description']);
-    $priority = $conn->real_escape_string($_POST['priority']);
+    $title = trim($_POST['title']);
+    $desc = trim($_POST['description']);
+    $priority = $_POST['priority'];
     $anonymous = isset($_POST['is_anonymous']) ? 1 : 0;
-    
-    // Handle new image upload
-    $imgUpdate = "";
-    if (!empty($_FILES['image']['name'])) {
+    if (!in_array($priority, ['Low', 'Medium', 'High'])) $priority = 'Medium';
+
+    // Handle new image upload (keep old image by default)
+    $imagePath = $comp['image_path'];
+    if (!empty($_FILES['image']['name']) && $_FILES['image']['error'] === UPLOAD_ERR_OK) {
         // Delete old image
         if ($comp['image_path'] && file_exists($comp['image_path'])) {
             unlink($comp['image_path']);
         }
         $target = 'uploads/' . time() . '_' . basename($_FILES['image']['name']);
         if (move_uploaded_file($_FILES['image']['tmp_name'], $target)) {
-            $imgUpdate = ", image_path='" . $conn->real_escape_string($target) . "'";
+            $imagePath = $target;
         }
     }
-    
-    $sql = "UPDATE complaints SET category_id=$cat, title='$title', description='$desc', 
-            priority='$priority', is_anonymous=$anonymous $imgUpdate WHERE complaint_id=$id";
-    
-    if ($conn->query($sql)) {
+
+    $stmt = $conn->prepare("UPDATE complaints SET category_id = ?, title = ?, description = ?, priority = ?, is_anonymous = ?, image_path = ? WHERE complaint_id = ? AND user_id = ?");
+    $stmt->bind_param('isssisii', $cat, $title, $desc, $priority, $anonymous, $imagePath, $id, $uid);
+
+    if ($stmt->execute()) {
+        // Notify the submitter about the update (skipped for anonymous complaints)
+        if (!$anonymous) {
+            notifyUserComplaintUpdated($_SESSION['email'], $_SESSION['full_name'], $comp['tracking_id'], $title);
+        }
         $_SESSION['success'] = "Complaint updated successfully!";
         redirectBack($role);
     } else {

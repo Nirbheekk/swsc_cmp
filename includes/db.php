@@ -222,6 +222,17 @@ function notifyUserNewComplaint($email, $fullName, $trackingId, $title, $priorit
     return sendEmail($email, $subject, $body);
 }
 
+/** Notify the submitter when their complaint is edited/updated */
+function notifyUserComplaintUpdated($email, $fullName, $trackingId, $title) {
+    $subject = "Complaint Updated - $trackingId";
+    $bodyHtml = "<p>Dear <strong>" . e($fullName) . "</strong>,</p>
+        <p>Your complaint <strong>" . e($trackingId) . "</strong> &mdash; \"" . e($title) . "\" has been updated by you.</p>
+        <p>The changes are saved and the complaint remains " . getStatusBadge('Pending') . " until an admin reviews it.</p>
+        <p>You can view the latest details anytime using your Tracking ID.</p>";
+    $body = emailTemplate('Complaint Updated', 'Your complaint details have been changed.', $bodyHtml, 'Track My Complaint', BASE_URL . '/track.php');
+    return sendEmail($email, $subject, $body);
+}
+
 /** Notify the admin team when a new complaint is submitted */
 function notifyAdminNewComplaint($trackingId, $title, $priority) {
     $subject = "New Complaint Submitted - $trackingId";
