@@ -3,18 +3,43 @@ include 'includes/db.php';
 $pageTitle = "Register - SWSC Portal";
 
 if ($_SERVER['REQUEST_METHOD'] == 'POST') {
-    $name = $conn->real_escape_string($_POST['full_name']);
-    $email = $conn->real_escape_string($_POST['email']);
-    $phone = $conn->real_escape_string($_POST['phone']);
-    $role = $conn->real_escape_string($_POST['role']);
-    $password = MD5($_POST['password']);
-    
-    $sql = "INSERT INTO users (full_name, email, password, phone, role) 
-            VALUES ('$name', '$email', '$password', '$phone', '$role')";
-    if ($conn->query($sql)) {
-        $success = "Registration successful! <a href='login.php'>Login here</a>";
+    $name = trim($_POST['full_name'] ?? '');
+    $email = trim($_POST['email'] ?? '');
+    $phone = trim($_POST['phone'] ?? '');
+    $role = $_POST['role'] ?? 'student';
+    $password = $_POST['password'] ?? '';
+
+    if ($role !== 'student' && $role !== 'teacher') {
+        $role = 'student';
+    }
+
+    if ($name === '' || !filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($password) < 6) {
+        $error = "Please fill all fields correctly (password must be at least 6 characters).";
     } else {
-        $error = "Error: " . $conn->error;
+        $check = $conn->prepare("SELECT user_id FROM users WHERE email = ?");
+        $check->bind_param('s', $email);
+        $check->execute();
+        if ($check->get_result()->num_rows > 0) {
+            $error = "An account with this email already exists. <a href='login.php'>Login here</a>";
+        } else {
+            $hashed = hashPassword($password);
+            $stmt = $conn->prepare("INSERT INTO users (full_name, email, password, phone, role) VALUES (?, ?, ?, ?, ?)");
+            $stmt->bind_param('sssss', $name, $email, $hashed, $phone, $role);
+
+            if ($stmt->execute()) {
+                $newId = $stmt->insert_id;
+                sendWelcomeEmail($email, $name);
+
+                // Auto-login the new user
+                $_SESSION['user_id'] = $newId;
+                $_SESSION['full_name'] = $name;
+                $_SESSION['role'] = $role;
+                $_SESSION['email'] = $email;
+                redirectByRole($role);
+            } else {
+                $error = "Error: " . $conn->error;
+            }
+        }
     }
 }
 ?>
@@ -37,26 +62,27 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         <form method="POST">
           <div class="mb-3">
             <label>Full Name</label>
-            <input type="text" name="full_name" class="form-control" required>
+            <input type="text" name="full_name" class="form-control" value="<?php echo e($_POST['full_name'] ?? ''); ?>" required>
           </div>
           <div class="mb-3">
             <label>Email</label>
-            <input type="email" name="email" class="form-control" required>
+            <input type="email" name="email" class="form-control" value="<?php echo e($_POST['email'] ?? ''); ?>" required>
           </div>
           <div class="mb-3">
             <label>Phone</label>
-            <input type="text" name="phone" class="form-control" required>
+            <input type="text" name="phone" class="form-control" value="<?php echo e($_POST['phone'] ?? ''); ?>" required>
           </div>
           <div class="mb-3">
             <label>I am a</label>
             <select name="role" class="form-select" required>
-              <option value="student">Student</option>
-              <option value="teacher">Teacher</option>
+              <option value="student" <?php echo (($_POST['role'] ?? '')=='student')?'selected':''; ?>>Student</option>
+              <option value="teacher" <?php echo (($_POST['role'] ?? '')=='teacher')?'selected':''; ?>>Teacher</option>
             </select>
           </div>
           <div class="mb-3">
             <label>Password</label>
-            <input type="password" name="password" class="form-control" required>
+            <input type="password" name="password" class="form-control" required minlength="6">
+            <small class="text-muted">Minimum 6 characters.</small>
           </div>
           <button type="submit" class="btn btn-primary w-100">Register</button>
         </form>

@@ -12,7 +12,7 @@ $resolved = $conn->query("SELECT COUNT(*) as c FROM complaints WHERE user_id=$ui
 
 <!-- Dashboard Header with College Background -->
 <div class="dashboard-header teacher">
-  <h3 class="m-0"><i class="bi bi-person-workspace"></i> Welcome, <?php echo $_SESSION['full_name']; ?> 
+  <h3 class="m-0"><i class="bi bi-person-workspace"></i> Welcome, <?php echo e($_SESSION['full_name']); ?> 
     <span class="badge bg-light text-success">Teacher</span>
   </h3>
   <p class="m-0 opacity-75">Southwestern State College Complaint Portal</p>

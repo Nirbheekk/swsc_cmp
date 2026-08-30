@@ -4,27 +4,38 @@ checkRole('student');
 $pageTitle = "Submit Complaint";
 
 if ($_SERVER['REQUEST_METHOD'] == 'POST') {
-    $cat = (int)$_POST['category_id'];
-    $title = $conn->real_escape_string($_POST['title']);
-    $desc = $conn->real_escape_string($_POST['description']);
-    $priority = $conn->real_escape_string($_POST['priority']);
+    $cat = (int)($_POST['category_id'] ?? 0);
+    $title = trim($_POST['title'] ?? '');
+    $desc = trim($_POST['description'] ?? '');
+    $priority = $_POST['priority'] ?? 'Medium';
     $anonymous = isset($_POST['is_anonymous']) ? 1 : 0;
     $tracking = generateTrackingId($conn);
     $uid = $_SESSION['user_id'];
-    
-    $imgPath = 'NULL';
-    if (!empty($_FILES['image']['name'])) {
+
+    if (!in_array($priority, ['Low', 'Medium', 'High'])) $priority = 'Medium';
+
+    $imgPath = null;
+    if (!empty($_FILES['image']['name']) && $_FILES['image']['error'] === UPLOAD_ERR_OK) {
         $target = '../uploads/' . time() . '_' . basename($_FILES['image']['name']);
         if (move_uploaded_file($_FILES['image']['tmp_name'], $target)) {
-            $imgPath = "'" . $conn->real_escape_string($target) . "'";
+            $imgPath = $target;
         }
     }
-    
-    $sql = "INSERT INTO complaints (tracking_id, user_id, category_id, title, description, image_path, priority, is_anonymous) 
-            VALUES ('$tracking', $uid, $cat, '$title', '$desc', $imgPath, '$priority', $anonymous)";
-    
-    if ($conn->query($sql)) {
-        $success = "Complaint submitted! Your Tracking ID is: <strong>$tracking</strong>";
+
+    $stmt = $conn->prepare("INSERT INTO complaints (tracking_id, user_id, category_id, title, description, image_path, priority, is_anonymous) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+    $stmt->bind_param('siissssi', $tracking, $uid, $cat, $title, $desc, $imgPath, $priority, $anonymous);
+
+    if ($stmt->execute()) {
+        $success = "Complaint submitted! Your Tracking ID is: <strong>" . e($tracking) . "</strong>";
+
+        // Notify the submitter (unless anonymous) with confirmation
+        if (!$anonymous) {
+            $catName = '';
+            $catRes = $conn->query("SELECT category_name FROM categories WHERE category_id=$cat");
+            if ($catRes && $catRes->num_rows) $catName = $catRes->fetch_assoc()['category_name'];
+            notifyUserNewComplaint($_SESSION['email'], $_SESSION['full_name'], $tracking, $title, $priority, $catName);
+        }
+
         notifyAdminNewComplaint($tracking, $title, $priority);
     } else {
         $error = "Error: " . $conn->error;
@@ -46,7 +57,7 @@ $cats = $conn->query("SELECT * FROM categories");
       <label>Category</label>
       <select name="category_id" class="form-select" required>
         <?php while($c = $cats->fetch_assoc()): ?>
-          <option value="<?php echo $c['category_id']; ?>"><?php echo $c['category_name']; ?></option>
+          <option value="<?php echo $c['category_id']; ?>"><?php echo e($c['category_name']); ?></option>
         <?php endwhile; ?>
       </select>
     </div>
@@ -72,7 +83,7 @@ $cats = $conn->query("SELECT * FROM categories");
     </div>
     <div class="mb-3 form-check">
       <input type="checkbox" name="is_anonymous" class="form-check-input" id="anon">
-      <label class="form-check-label" for="anon">Submit Anonymously</label>
+      <label class="form-check-label" for="anon">Submit Anonymously <small class="text-muted">(no confirmation email will be sent)</small></label>
     </div>
     <button type="submit" class="btn btn-primary">Submit Complaint</button>
     <a href="dashboard.php" class="btn btn-secondary">Cancel</a>

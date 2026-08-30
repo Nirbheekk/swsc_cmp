@@ -2,9 +2,13 @@
 include 'includes/db.php';
 $pageTitle = "Reset Password";
 
-$token = isset($_GET['token']) ? $conn->real_escape_string($_GET['token']) : '';
+$token = isset($_GET['token']) ? $_GET['token'] : '';
 
-$result = $conn->query("SELECT * FROM users WHERE reset_token='$token' AND reset_expires > NOW()");
+$stmt = $conn->prepare("SELECT user_id FROM users WHERE reset_token = ? AND reset_expires > NOW()");
+$stmt->bind_param('s', $token);
+$stmt->execute();
+$result = $stmt->get_result();
+
 if ($result->num_rows != 1) {
     die("<div class='container mt-5'><div class='alert alert-danger'>Invalid or expired token. <a href='forgot_password.php'>Request new link</a></div></div>");
 }
@@ -12,9 +16,16 @@ if ($result->num_rows != 1) {
 $user = $result->fetch_assoc();
 
 if ($_SERVER['REQUEST_METHOD'] == 'POST') {
-    $password = MD5($_POST['password']);
-    $conn->query("UPDATE users SET password='$password', reset_token=NULL, reset_expires=NULL WHERE user_id=".$user['user_id']);
-    $success = "Password reset successfully! <a href='login.php'>Login now</a>";
+    $password = $_POST['password'] ?? '';
+    if (strlen($password) >= 6) {
+        $hashed = hashPassword($password);
+        $update = $conn->prepare("UPDATE users SET password = ?, reset_token = NULL, reset_expires = NULL WHERE user_id = ?");
+        $update->bind_param('si', $hashed, $user['user_id']);
+        $update->execute();
+        $success = "Password reset successfully! <a href='login.php'>Login now</a>";
+    } else {
+        $error = "Password must be at least 6 characters.";
+    }
 }
 ?>
 <!DOCTYPE html>
@@ -32,6 +43,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
       <div class="card p-4 shadow">
         <h4 class="text-center text-primary">Reset Password</h4>
         <?php if(isset($success)): ?><div class="alert alert-success"><?php echo $success; ?></div><?php endif; ?>
+        <?php if(isset($error)): ?><div class="alert alert-danger"><?php echo $error; ?></div><?php endif; ?>
         <form method="POST">
           <div class="mb-3">
             <label>New Password</label>

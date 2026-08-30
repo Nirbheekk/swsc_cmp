@@ -36,8 +36,8 @@ $result = $conn->query("SELECT c.*, cat.category_name FROM complaints c
     <?php while($row = $result->fetch_assoc()): ?>
     <tr>
       <td><strong><?php echo $row['tracking_id']; ?></strong></td>
-      <td><?php echo $row['title']; ?></td>
-      <td><?php echo $row['category_name']; ?></td>
+      <td><?php echo e($row['title']); ?></td>
+      <td><?php echo e($row['category_name']); ?></td>
       <td><?php echo getPriorityBadge($row['priority']); ?></td>
       <td><?php echo getStatusBadge($row['status']); ?></td>
       <td><?php echo date('d M Y', strtotime($row['created_at'])); ?></td>

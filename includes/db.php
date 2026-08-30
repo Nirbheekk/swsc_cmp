@@ -4,16 +4,61 @@ define('DB_USER', 'root');
 define('DB_PASS', '');
 define('DB_NAME', 'swsc_cmp_db');
 
+require_once __DIR__ . '/mail_config.php';
+
+// Set mysqli to throw exceptions on errors so bad SQL fails loudly
+mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+
 $conn = new mysqli(DB_HOST, DB_USER, DB_PASS, DB_NAME);
 if ($conn->connect_error) {
     die("Connection failed: " . $conn->connect_error);
 }
-session_start();
+$conn->set_charset('utf8mb4');
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
+
+// ============================================================
+// HELPER FUNCTIONS
+// ============================================================
+
+/** Escape output safely for HTML (prevents XSS) */
+function e($value) {
+    return htmlspecialchars((string)$value, ENT_QUOTES, 'UTF-8');
+}
+
+/** Hash a password using bcrypt */
+function hashPassword($password) {
+    return password_hash($password, PASSWORD_DEFAULT);
+}
+
+/**
+ * Verify a password.
+ * Supports both new bcrypt hashes and legacy MD5 hashes from the old system.
+ * When an MD5 hash is verified, it is transparently upgraded to bcrypt.
+ */
+function verifyPassword($password, $storedHash, $userId = null, $conn = null) {
+    if (password_verify($password, $storedHash)) {
+        return true;
+    }
+    // Legacy MD5 support (auto-migration to bcrypt)
+    if (strlen($storedHash) === 32 && ctype_xdigit($storedHash) && md5($password) === $storedHash) {
+        if ($userId && $conn) {
+            $newHash = hashPassword($password);
+            $stmt = $conn->prepare("UPDATE users SET password = ? WHERE user_id = ?");
+            $stmt->bind_param('si', $newHash, $userId);
+            $stmt->execute();
+        }
+        return true;
+    }
+    return false;
+}
 
 function generateTrackingId($conn) {
     $prefix = 'CMP-';
-    $sql = "SELECT COUNT(*) as total FROM complaints";
-    $result = $conn->query($sql);
+    $stmt = $conn->prepare("SELECT COUNT(*) as total FROM complaints");
+    $stmt->execute();
+    $result = $stmt->get_result();
     $row = $result->fetch_assoc();
     $next = $row['total'] + 1;
     return $prefix . str_pad($next, 3, '0', STR_PAD_LEFT);
@@ -27,12 +72,12 @@ function getStatusBadge($status) {
         'Resolved' => 'success',
         'Rejected' => 'danger'
     ];
-    return '<span class="badge bg-' . ($badges[$status] ?? 'secondary') . '">' . $status . '</span>';
+    return '<span class="badge bg-' . ($badges[$status] ?? 'secondary') . '">' . e($status) . '</span>';
 }
 
 function getPriorityBadge($priority) {
     $badges = ['High' => 'danger', 'Medium' => 'warning', 'Low' => 'success'];
-    return '<span class="badge bg-' . ($badges[$priority] ?? 'secondary') . '">' . $priority . '</span>';
+    return '<span class="badge bg-' . ($badges[$priority] ?? 'secondary') . '">' . e($priority) . '</span>';
 }
 
 function redirectByRole($role) {
@@ -56,36 +101,159 @@ function checkRole($allowedRoles) {
     }
 }
 
-function sendEmail($to, $subject, $body) {
-    $headers = "MIME-Version: 1.0" . "\r\n";
-    $headers .= "Content-type:text/html;charset=UTF-8" . "\r\n";
-    $headers .= "From: SWSC Complaint Portal <noreply@swsc.edu.np>" . "\r\n";
-    @mail($to, $subject, $body, $headers);
+// ============================================================
+// EMAIL FUNCTIONS (PHPMailer + SMTP, Gmail by default)
+// ============================================================
+
+/**
+ * Positional placeholder replacement like PHP's strtr but flexible for email bodies.
+ * Replaces {key} tokens in an HTML email template.
+ */
+function emailTemplate($title, $intro, $bodyHtml, $buttonText = '', $buttonUrl = '') {
+    $button = '';
+    if ($buttonText && $buttonUrl) {
+        $button = "<p style='text-align:center;margin:30px 0;'>
+            <a href='" . e($buttonUrl) . "' style='background:#0d6efd;color:#ffffff;text-decoration:none;padding:12px 28px;border-radius:6px;font-weight:bold;display:inline-block;'>$buttonText</a>
+        </p>";
+    }
+    return "
+    <!DOCTYPE html>
+    <html>
+    <body style='margin:0;padding:0;background:#f5f6f8;font-family:Arial,Helvetica,sans-serif;'>
+      <table role='presentation' width='100%' cellpadding='0' cellspacing='0' style='background:#f5f6f8;padding:20px;'>
+        <tr><td align='center'>
+          <table role='presentation' width='600' cellpadding='0' cellspacing='0' style='max-width:600px;width:100%;background:#ffffff;border-radius:10px;overflow:hidden;'>
+            <tr>
+              <td style='background:#0d6efd;padding:22px 30px;'>
+                <h2 style='color:#ffffff;margin:0;font-size:20px;'>&#128737; SWSC Complaint Portal</h2>
+              </td>
+            </tr>
+            <tr>
+              <td style='padding:30px;'>
+                <h3 style='color:#1a1a2e;margin:0 0 6px;'>$title</h3>
+                <p style='color:#666;font-size:13px;margin:0 0 20px;'>$intro</p>
+                <div style='background:#f8f9fa;border-left:4px solid #0d6efd;padding:16px 20px;border-radius:4px;font-size:14px;line-height:1.7;color:#333;'>
+                  $bodyHtml
+                </div>
+                $button
+                <p style='color:#999;font-size:12px;line-height:1.6;margin:24px 0 0;'>
+                  Southwestern State College, Kathmandu.<br>
+                  This is an automated message. Please do not reply to this email.
+                </p>
+              </td>
+            </tr>
+          </table>
+        </td></tr>
+      </table>
+    </body>
+    </html>";
 }
 
+/**
+ * Core email sender using PHPMailer + SMTP.
+ * Falls back to PHP mail() if PHPMailer is unavailable or SMTP fails.
+ */
+function sendEmail($to, $subject, $body) {
+    require_once __DIR__ . '/../mailer/PHPMailer.php';
+    require_once __DIR__ . '/../mailer/SMTP.php';
+    require_once __DIR__ . '/../mailer/Exception.php';
+
+    $mail = new \PHPMailer\PHPMailer\PHPMailer(true);
+    try {
+        $mail->isSMTP();
+        $mail->Host       = MAIL_HOST;
+        $mail->SMTPAuth   = MAIL_SMTP_AUTH;
+        $mail->Username   = MAIL_USERNAME;
+        $mail->Password   = MAIL_PASSWORD;
+        $mail->SMTPSecure = MAIL_SMTP_SECURE;
+        $mail->Port       = MAIL_PORT;
+
+        $mail->setFrom(MAIL_FROM, MAIL_FROM_NAME);
+
+        $recipients = array_map('trim', explode(',', $to));
+        foreach ($recipients as $r) {
+            if (filter_var($r, FILTER_VALIDATE_EMAIL)) {
+                $mail->addAddress($r);
+            }
+        }
+        if (count($mail->getToAddresses()) === 0) {
+            return false;
+        }
+
+        $mail->isHTML(true);
+        $mail->CharSet = 'UTF-8';
+        $mail->Subject = $subject;
+        $mail->Body    = $body;
+        $mail->AltBody = preg_replace('/<[^>]+>/', '', $body);
+
+        return $mail->send();
+    } catch (\PHPMailer\PHPMailer\Exception $e) {
+        // SMTP unavailable -> fall back to PHP mail() (requires local sendmail config)
+        $headers = "MIME-Version: 1.0" . "\r\n";
+        $headers .= "Content-type:text/html;charset=UTF-8" . "\r\n";
+        $headers .= "From: " . MAIL_FROM_NAME . " <" . MAIL_FROM . ">" . "\r\n";
+        return @mail($to, $subject, $body, $headers);
+    }
+}
+
+/** Send welcome email after account registration */
+function sendWelcomeEmail($email, $fullName) {
+    $subject = "Welcome to SWSC Complaint Portal";
+    $bodyHtml = "<p>Dear <strong>" . e($fullName) . "</strong>,</p>
+        <p>Your account has been created successfully on the SWSC Complaint Portal.</p>
+        <p>You can now login and submit complaints about classroom, Wi-Fi, faculty, examination or any other college-related issues. Every complaint receives a <strong>Tracking ID</strong> so you can follow its progress.</p>";
+    $body = emailTemplate('Welcome to SWSC Complaint Portal', 'Thanks for registering.', $bodyHtml, 'Login to Your Account', BASE_URL . '/login.php');
+    return sendEmail($email, $subject, $body);
+}
+
+/** Send the submitter a confirmation email with their Tracking ID */
+function notifyUserNewComplaint($email, $fullName, $trackingId, $title, $priority, $category) {
+    $subject = "Complaint Received - $trackingId";
+    $bodyHtml = "<p>Dear <strong>" . e($fullName) . "</strong>,</p>
+        <p>Your complaint has been submitted successfully. Please keep your <strong>Tracking ID</strong> safe &mdash; you will need it to check the status.</p>
+        <table style='font-size:14px;'>
+            <tr><td style='padding:4px 12px 4px 0;color:#666;'>Tracking ID</td><td style='padding:4px 0;'><strong>" . e($trackingId) . "</strong></td></tr>
+            <tr><td style='padding:4px 12px 4px 0;color:#666;'>Title</td><td style='padding:4px 0;'>" . e($title) . "</td></tr>
+            <tr><td style='padding:4px 12px 4px 0;color:#666;'>Category</td><td style='padding:4px 0;'>" . e($category) . "</td></tr>
+            <tr><td style='padding:4px 12px 4px 0;color:#666;'>Priority</td><td style='padding:4px 0;'>" . e($priority) . "</td></tr>
+            <tr><td style='padding:4px 12px 4px 0;color:#666;'>Status</td><td style='padding:4px 0;'>Pending</td></tr>
+        </table>";
+    $body = emailTemplate('Complaint Received', 'Your complaint is now in the queue.', $bodyHtml, 'Track My Complaint', BASE_URL . '/track.php');
+    return sendEmail($email, $subject, $body);
+}
+
+/** Notify the admin team when a new complaint is submitted */
 function notifyAdminNewComplaint($trackingId, $title, $priority) {
     $subject = "New Complaint Submitted - $trackingId";
-    $body = "
-    <h3>New Complaint Received</h3>
-    <p><strong>Tracking ID:</strong> $trackingId</p>
-    <p><strong>Title:</strong> $title</p>
-    <p><strong>Priority:</strong> $priority</p>
-    <p>Please login to the admin panel to review.</p>
-    <a href='http://localhost/swsc_cmp/admin/dashboard.php'>Go to Dashboard</a>
-    ";
-    sendEmail('admin@swsc.edu.np', $subject, $body);
+    $bodyHtml = "<p>A new complaint has been submitted by a user.</p>
+        <p><strong>Tracking ID:</strong> " . e($trackingId) . "<br>
+        <strong>Title:</strong> " . e($title) . "<br>
+        <strong>Priority:</strong> " . e($priority) . "</p>
+        <p>Please login to the admin panel to review it.</p>";
+    $body = emailTemplate('New Complaint Received', 'Action may be required.', $bodyHtml, 'Go to Admin Dashboard', BASE_URL . '/admin/dashboard.php');
+    return sendEmail(ADMIN_EMAILS, $subject, $body);
 }
 
-function notifyUserStatusChange($email, $trackingId, $title, $status, $remarks) {
+/** Notify the user when an admin updates their complaint status */
+function notifyUserStatusChange($email, $fullName, $trackingId, $title, $status, $remarks = '') {
     $subject = "Complaint Status Updated - $trackingId";
-    $body = "
-    <h3>Your Complaint Status Has Been Updated</h3>
-    <p><strong>Tracking ID:</strong> $trackingId</p>
-    <p><strong>Title:</strong> $title</p>
-    <p><strong>New Status:</strong> <span style='color:#0d6efd;font-weight:bold;'>$status</span></p>
-    " . ($remarks ? "<p><strong>Remarks:</strong> $remarks</p>" : "") . "
-    <p>Track your complaint: <a href='http://localhost/swsc_cmp/track.php'>Click Here</a></p>
-    ";
-    sendEmail($email, $subject, $body);
+    $bodyHtml = "<p>Dear <strong>" . e($fullName) . "</strong>,</p>
+        <p>The status of your complaint <strong>" . e($trackingId) . "</strong> has been updated.</p>
+        <p><strong>Complaint:</strong> " . e($title) . "<br>
+        <strong>New Status:</strong> <span style='color:#0d6efd;font-weight:bold;'>" . e($status) . "</span></p>" .
+        ($remarks ? "<p><strong>Admin Remarks:</strong> " . nl2br(e($remarks)) . "</p>" : "") .
+        "<p>You can track the live progress any time using your Tracking ID.</p>";
+    $body = emailTemplate('Complaint Status Updated', 'Progress update on your complaint.', $bodyHtml, 'Track My Complaint', BASE_URL . '/track.php');
+    return sendEmail($email, $subject, $body);
 }
-?>
+
+/** Send password reset link */
+function notifyPasswordReset($email, $fullName, $token) {
+    $resetLink = BASE_URL . "/reset_password.php?token=$token";
+    $subject = "Password Reset - SWSC Complaint Portal";
+    $bodyHtml = "<p>Dear <strong>" . e($fullName) . "</strong>,</p>
+        <p>We received a request to reset your password. Click the button below to choose a new password.</p>
+        <p>This link is valid for <strong>1 hour</strong>. If you did not request this, you can safely ignore this email.</p>";
+    $body = emailTemplate('Password Reset Request', 'No changes until you reset it.', $bodyHtml, 'Reset Password', $resetLink);
+    return sendEmail($email, $subject, $body);
+}

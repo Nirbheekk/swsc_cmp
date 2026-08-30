@@ -66,18 +66,18 @@ $result = $conn->query($sql);
   <tbody>
     <?php while($row = $result->fetch_assoc()): ?>
     <tr>
-      <td><?php echo $row['tracking_id']; ?></td>
-      <td><?php echo $row['title']; ?></td>
+      <td><?php echo e($row['tracking_id']); ?></td>
+      <td><?php echo e($row['title']); ?></td>
       <td>
         <?php 
         if($row['is_anonymous']) {
             echo '<span class="badge bg-dark">Anonymous</span>';
         } else {
-            echo $row['full_name'] . ' <span class="badge bg-secondary">' . ucfirst($row['role']) . '</span>';
+            echo e($row['full_name']) . ' <span class="badge bg-secondary">' . ucfirst(e($row['role'])) . '</span>';
         }
         ?>
       </td>
-      <td><?php echo $row['category_name']; ?></td>
+      <td><?php echo e($row['category_name']); ?></td>
       <td><?php echo getPriorityBadge($row['priority']); ?></td>
       <td><?php echo getStatusBadge($row['status']); ?></td>
       <td><?php echo date('d M Y', strtotime($row['created_at'])); ?></td>

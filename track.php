@@ -37,17 +37,17 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
         
         <?php if($complaint): ?>
           <div class="tracking-box mt-3">
-            <h5><?php echo $complaint['title']; ?></h5>
-            <p><strong>Tracking ID:</strong> <?php echo $complaint['tracking_id']; ?></p>
-            <p><strong>Category:</strong> <?php echo $complaint['category_name']; ?></p>
+            <h5><?php echo e($complaint['title']); ?></h5>
+            <p><strong>Tracking ID:</strong> <?php echo e($complaint['tracking_id']); ?></p>
+            <p><strong>Category:</strong> <?php echo e($complaint['category_name']); ?></p>
             <p><strong>Priority:</strong> <?php echo getPriorityBadge($complaint['priority']); ?></p>
             <p><strong>Status:</strong> <?php echo getStatusBadge($complaint['status']); ?></p>
             <p><strong>Submitted:</strong> <?php echo date('d M Y', strtotime($complaint['created_at'])); ?></p>
             <?php if($complaint['resolution_remarks']): ?>
-              <p><strong>Remarks:</strong> <?php echo $complaint['resolution_remarks']; ?></p>
+              <p><strong>Remarks:</strong> <?php echo e($complaint['resolution_remarks']); ?></p>
             <?php endif; ?>
             <?php if($complaint['image_path']): ?>
-              <img src="<?php echo $complaint['image_path']; ?>" class="complaint-img img-fluid mt-2">
+              <img src="<?php echo e($complaint['image_path']); ?>" class="complaint-img img-fluid mt-2">
             <?php endif; ?>
           </div>
         <?php elseif($_SERVER['REQUEST_METHOD'] == 'POST'): ?>

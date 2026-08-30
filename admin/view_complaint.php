@@ -3,26 +3,32 @@ include '../includes/db.php';
 checkRole('admin');
 $pageTitle = "View Complaint";
 
-$id = (int)$_GET['id'];
+$id = (int)($_GET['id'] ?? 0);
 
 if ($_SERVER['REQUEST_METHOD'] == 'POST') {
-    $status = $conn->real_escape_string($_POST['status']);
-    $remarks = $conn->real_escape_string($_POST['resolution_remarks']);
-    $resolved = ($status == 'Resolved') ? ", resolved_at=NOW()" : "";
-    
-    $sql = "UPDATE complaints SET status='$status', resolution_remarks='$remarks' $resolved WHERE complaint_id=$id";
-    $conn->query($sql);
-    
+    $status = $_POST['status'] ?? 'Pending';
+    $remarks = trim($_POST['resolution_remarks'] ?? '');
+    $validStatuses = ['Pending', 'Under Review', 'In Progress', 'Resolved', 'Rejected'];
+    if (!in_array($status, $validStatuses)) $status = 'Pending';
+
+    if ($status == 'Resolved') {
+        $update = $conn->prepare("UPDATE complaints SET status = ?, resolution_remarks = ?, resolved_at = NOW() WHERE complaint_id = ?");
+        $update->bind_param('ssi', $status, $remarks, $id);
+    } else {
+        $update = $conn->prepare("UPDATE complaints SET status = ?, resolution_remarks = ? WHERE complaint_id = ?");
+        $update->bind_param('ssi', $status, $remarks, $id);
+    }
+    $update->execute();
+
     $compSql = "SELECT c.*, u.email, u.full_name FROM complaints c 
                 LEFT JOIN users u ON c.user_id = u.user_id 
                 WHERE c.complaint_id=$id";
-    $compResult = $conn->query($compSql);
-    $compData = $compResult->fetch_assoc();
-    
-    if (!$compData['is_anonymous'] && $compData['email']) {
-        notifyUserStatusChange($compData['email'], $compData['tracking_id'], $compData['title'], $status, $remarks);
+    $compData = $conn->query($compSql)->fetch_assoc();
+
+    if (!$compData['is_anonymous'] && !empty($compData['email'])) {
+        notifyUserStatusChange($compData['email'], $compData['full_name'], $compData['tracking_id'], $compData['title'], $status, $remarks);
     }
-    
+
     $success = "Complaint updated successfully!";
 }
 
@@ -31,6 +37,10 @@ $sql = "SELECT c.*, u.full_name, u.email, u.phone, u.role, cat.category_name FRO
         LEFT JOIN categories cat ON c.category_id = cat.category_id 
         WHERE c.complaint_id=$id";
 $result = $conn->query($sql);
+if ($result->num_rows != 1) {
+    header("Location: complaints.php");
+    exit();
+}
 $comp = $result->fetch_assoc();
 ?>
 <?php include '../includes/header.php'; ?>
@@ -42,9 +52,9 @@ $comp = $result->fetch_assoc();
 <div class="card p-4">
   <div class="row">
     <div class="col-md-8">
-      <h5><?php echo $comp['title']; ?></h5>
-      <p><strong>Tracking ID:</strong> <?php echo $comp['tracking_id']; ?></p>
-      <p><strong>Category:</strong> <?php echo $comp['category_name']; ?></p>
+      <h5><?php echo e($comp['title']); ?></h5>
+      <p><strong>Tracking ID:</strong> <?php echo e($comp['tracking_id']); ?></p>
+      <p><strong>Category:</strong> <?php echo e($comp['category_name']); ?></p>
       <p><strong>Priority:</strong> <?php echo getPriorityBadge($comp['priority']); ?></p>
       <p><strong>Status:</strong> <?php echo getStatusBadge($comp['status']); ?></p>
       <p><strong>Submitted By:</strong> 
@@ -52,26 +62,26 @@ $comp = $result->fetch_assoc();
         if($comp['is_anonymous']) {
             echo '<span class="badge bg-dark">Anonymous User</span>';
         } else {
-            echo $comp['full_name'] . ' <span class="badge bg-secondary">' . ucfirst($comp['role']) . '</span><br>
-            <small>Email: ' . $comp['email'] . ' | Phone: ' . $comp['phone'] . '</small>';
+            echo e($comp['full_name']) . ' <span class="badge bg-secondary">' . ucfirst(e($comp['role'])) . '</span><br>
+            <small>Email: ' . e($comp['email']) . ' | Phone: ' . e($comp['phone']) . '</small>';
         }
         ?>
       </p>
       <p><strong>Date:</strong> <?php echo date('d M Y h:i A', strtotime($comp['created_at'])); ?></p>
       <hr>
       <p><strong>Description:</strong></p>
-      <p><?php echo nl2br($comp['description']); ?></p>
+      <p><?php echo nl2br(e($comp['description'])); ?></p>
       
       <?php if($comp['resolution_remarks']): ?>
         <hr>
         <p><strong>Resolution Remarks:</strong></p>
-        <p><?php echo nl2br($comp['resolution_remarks']); ?></p>
+        <p><?php echo nl2br(e($comp['resolution_remarks'])); ?></p>
       <?php endif; ?>
     </div>
     <div class="col-md-4">
       <?php if($comp['image_path']): ?>
         <p><strong>Attached Image:</strong></p>
-        <img src="<?php echo $comp['image_path']; ?>" class="img-fluid rounded border">
+        <img src="<?php echo e($comp['image_path']); ?>" class="img-fluid rounded border">
       <?php endif; ?>
     </div>
   </div>
@@ -92,7 +102,7 @@ $comp = $result->fetch_assoc();
       </div>
       <div class="col-md-8">
         <label>Resolution Remarks</label>
-        <textarea name="resolution_remarks" class="form-control" rows="2"><?php echo $comp['resolution_remarks']; ?></textarea>
+        <textarea name="resolution_remarks" class="form-control" rows="2"><?php echo e($comp['resolution_remarks']); ?></textarea>
       </div>
     </div>
     <button type="submit" class="btn btn-primary mt-3"><i class="bi bi-check-circle"></i> Update Complaint</button>

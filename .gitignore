@@ -1,0 +1,9 @@
+# Ignore runtime uploads (keep the folder via .gitkeep)
+uploads/*
+!uploads/.gitkeep
+
+# Ignore empty leftover folders
+uplodes/
+
+# Local web-server logs
+*.log

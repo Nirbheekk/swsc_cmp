@@ -81,7 +81,7 @@ $pageTitle = "Edit Complaint";
     <div class="col-md-8">
       <div class="card p-4 shadow">
         <h3 class="text-primary"><i class="bi bi-pencil-square"></i> Edit Complaint</h3>
-        <p class="text-muted">Tracking ID: <strong><?php echo $comp['tracking_id']; ?></strong></p>
+        <p class="text-muted">Tracking ID: <strong><?php echo e($comp['tracking_id']); ?></strong></p>
         
         <?php if(isset($error)): ?><div class="alert alert-danger"><?php echo $error; ?></div><?php endif; ?>
         
@@ -91,18 +91,18 @@ $pageTitle = "Edit Complaint";
             <select name="category_id" class="form-select" required>
               <?php while($c = $cats->fetch_assoc()): ?>
                 <option value="<?php echo $c['category_id']; ?>" <?php echo $comp['category_id']==$c['category_id']?'selected':''; ?>>
-                  <?php echo $c['category_name']; ?>
+                  <?php echo e($c['category_name']); ?>
                 </option>
               <?php endwhile; ?>
             </select>
           </div>
           <div class="mb-3">
             <label>Title</label>
-            <input type="text" name="title" class="form-control" value="<?php echo $comp['title']; ?>" required>
+            <input type="text" name="title" class="form-control" value="<?php echo e($comp['title']); ?>" required>
           </div>
           <div class="mb-3">
             <label>Description</label>
-            <textarea name="description" class="form-control" rows="4" required><?php echo $comp['description']; ?></textarea>
+            <textarea name="description" class="form-control" rows="4" required><?php echo e($comp['description']); ?></textarea>
           </div>
           <div class="mb-3">
             <label>Priority</label>
@@ -115,7 +115,7 @@ $pageTitle = "Edit Complaint";
           <div class="mb-3">
             <label>Current Image</label><br>
             <?php if($comp['image_path']): ?>
-              <img src="<?php echo $comp['image_path']; ?>" class="complaint-img mb-2"><br>
+              <img src="<?php echo e($comp['image_path']); ?>" class="complaint-img mb-2"><br>
             <?php else: ?>
               <p class="text-muted">No image uploaded</p>
             <?php endif; ?>

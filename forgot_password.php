@@ -3,26 +3,28 @@ include 'includes/db.php';
 $pageTitle = "Forgot Password";
 
 if ($_SERVER['REQUEST_METHOD'] == 'POST') {
-    $email = $conn->real_escape_string($_POST['email']);
-    $result = $conn->query("SELECT * FROM users WHERE email='$email'");
-    
-    if ($result->num_rows == 1) {
-        $token = bin2hex(random_bytes(32));
-        $expires = date('Y-m-d H:i:s', strtotime('+1 hour'));
-        $conn->query("UPDATE users SET reset_token='$token', reset_expires='$expires' WHERE email='$email'");
-        
-        $resetLink = "http://localhost/swsc_cmp/reset_password.php?token=$token";
-        $subject = "Password Reset - SWSC Complaint Portal";
-        $body = "
-        <h3>Password Reset Request</h3>
-        <p>You requested a password reset. Click the link below:</p>
-        <a href='$resetLink' style='padding:10px 20px;background:#0d6efd;color:white;text-decoration:none;border-radius:5px;'>Reset Password</a>
-        <p>This link expires in 1 hour.</p>
-        ";
-        sendEmail($email, $subject, $body);
-        $success = "Password reset link sent to your email!";
+    $email = trim($_POST['email'] ?? '');
+    $info = "If an account exists with that email, a reset link has been sent.";
+
+    if (filter_var($email, FILTER_VALIDATE_EMAIL)) {
+        $stmt = $conn->prepare("SELECT * FROM users WHERE email = ?");
+        $stmt->bind_param('s', $email);
+        $stmt->execute();
+        $result = $stmt->get_result();
+
+        if ($result->num_rows == 1) {
+            $user = $result->fetch_assoc();
+            $token = bin2hex(random_bytes(32));
+            $expires = date('Y-m-d H:i:s', strtotime('+1 hour'));
+            $update = $conn->prepare("UPDATE users SET reset_token = ?, reset_expires = ? WHERE user_id = ?");
+            $update->bind_param('ssi', $token, $expires, $user['user_id']);
+            $update->execute();
+
+            notifyPasswordReset($user['email'], $user['full_name'], $token);
+        }
+        $success = $info;
     } else {
-        $error = "Email not found!";
+        $error = "Please enter a valid email address.";
     }
 }
 ?>
