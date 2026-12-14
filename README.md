@@ -57,7 +57,18 @@ Do **not** drop your existing database. Back it up first, then apply the forward
 Get-Content migrations\001_audit_hardening.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db
 Get-Content migrations\002_enforce_tracking_token_not_null.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db
 Get-Content migrations\003_security_remediation.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db
+Get-Content migrations\004_fix_complaints_user_fk.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db
 ```
+
+### Building a Clean Release Archive (Credential-Free)
+
+Never zip the working directory directly (which could bundle untracked local credentials, logs, or `node_modules/`). Build a verified release archive strictly from tracked Git source:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build_release_zip.ps1
+```
+
+This writes `dist\swsc_cmp-release-<sha>.zip` via `git archive` and programmatically audits every ZIP entry to ensure `.git/`, `includes/mail_config.php`, `.env*`, logs, runtime uploads, `node_modules/`, test artifacts, and SQL backups are excluded.
 
 ### Restore from Backup
 

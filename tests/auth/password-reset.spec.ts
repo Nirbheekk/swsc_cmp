@@ -212,4 +212,94 @@ test.describe('Authentication - Password Reset, Rate Limiting & Session Invalida
 
     await executeSql('UPDATE users SET reset_token = NULL, reset_expires = NULL WHERE email = ?', [TEST_USERS.studentB.email]);
   });
+
+  test('ensures two concurrent POST reset attempts with the same token succeed exactly once and invalidate prior sessions', async ({ browser }) => {
+    await clearLoginAttempts();
+    clearCapturedEmails();
+    const target = TEST_USERS.studentB;
+
+    // Context S: existing active session that must be invalidated once reset wins
+    const ctxSession = await browser.newContext();
+    const pageSession = await ctxSession.newPage();
+    await loginAs(pageSession, target.email, target.password);
+    await expect(pageSession).toHaveURL(/student\/dashboard\.php/);
+
+    const versionBefore = Number((await queryRows('SELECT session_version FROM users WHERE email = ?', [target.email]))[0].session_version);
+
+    // Issue fresh reset token
+    const ctx1 = await browser.newContext();
+    const ctx2 = await browser.newContext();
+    const page1 = await ctx1.newPage();
+    const page2 = await ctx2.newPage();
+
+    await page1.goto('/forgot_password.php');
+    await page1.fill('input[name="email"]', target.email);
+    await page1.click('[data-testid="forgot-submit"]');
+    const resetMail = readCapturedEmails().find((m) => m.to.includes(target.email) && m.subject.includes('Password Reset'));
+    expect(resetMail).toBeDefined();
+    const rawToken = resetMail!.html.match(/reset_password\.php\?token=([a-f0-9]{64})/i)![1];
+
+    // Both browser contexts load the reset form BEFORE either submits (getting valid CSRF tokens)
+    await page1.goto(`/reset_password.php?token=${rawToken}`);
+    await page2.goto(`/reset_password.php?token=${rawToken}`);
+    const csrf1 = await page1.locator('input[name="csrf_token"]').inputValue();
+    const csrf2 = await page2.locator('input[name="csrf_token"]').inputValue();
+
+    // Fire two concurrent POST requests using the exact same reset token
+    const [resp1, resp2] = await Promise.all([
+      ctx1.request.post(`/reset_password.php?token=${rawToken}`, {
+        form: {
+          csrf_token: csrf1,
+          token: rawToken,
+          password: 'ConcurrentPass1',
+          password_confirm: 'ConcurrentPass1',
+        },
+      }),
+      ctx2.request.post(`/reset_password.php?token=${rawToken}`, {
+        form: {
+          csrf_token: csrf2,
+          token: rawToken,
+          password: 'ConcurrentPass2',
+          password_confirm: 'ConcurrentPass2',
+        },
+      }),
+    ]);
+
+    const statuses = [resp1.status(), resp2.status()].sort((a, b) => a - b);
+    expect(statuses).toEqual([200, 400]);
+
+    const bodies = [await resp1.text(), await resp2.text()];
+    const successMatches = bodies.filter((b) => b.includes('data-testid="reset-success"')).length;
+    const invalidMatches = bodies.filter((b) => b.includes('data-testid="reset-invalid"')).length;
+    expect(successMatches).toBe(1);
+    expect(invalidMatches).toBe(1);
+
+    // session_version incremented exactly once and token cleared
+    const afterRow = await queryRows('SELECT reset_token, session_version FROM users WHERE email = ?', [target.email]);
+    expect(afterRow[0].reset_token).toBeNull();
+    expect(Number(afterRow[0].session_version)).toBe(versionBefore + 1);
+
+    // Existing session in Context S is immediately invalidated
+    await pageSession.goto('/student/dashboard.php');
+    await expect(pageSession).toHaveURL(/login\.php/);
+    await expect(pageSession.locator('[data-testid="login-error"]')).toContainText('invalidated');
+
+    // Restore original password for studentB
+    await clearLoginAttempts();
+    clearCapturedEmails();
+    await page1.goto('/forgot_password.php');
+    await page1.fill('input[name="email"]', target.email);
+    await page1.click('[data-testid="forgot-submit"]');
+    const restoreMail = readCapturedEmails().find((m) => m.to.includes(target.email));
+    const restoreToken = restoreMail!.html.match(/reset_password\.php\?token=([a-f0-9]{64})/i)![1];
+    await page1.goto(`/reset_password.php?token=${restoreToken}`);
+    await page1.fill('input[name="password"]', target.password);
+    await page1.fill('input[name="password_confirm"]', target.password);
+    await page1.click('[data-testid="reset-submit"]');
+    await expect(page1.locator('[data-testid="reset-success"]')).toBeVisible();
+
+    await ctxSession.close();
+    await ctx1.close();
+    await ctx2.close();
+  });
 });

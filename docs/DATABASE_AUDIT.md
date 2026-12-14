@@ -59,16 +59,36 @@ All changes were implemented in two forward-only, idempotent migration scripts a
 
 ---
 
-## 2B. Institutional Data Retention & Deletion Policy
+### `migrations/004_fix_complaints_user_fk.sql`
+- **Purpose**: Safely replace any legacy `ON DELETE CASCADE` foreign key on `complaints.user_id` with `ON DELETE SET NULL` by dynamically querying single-table `information_schema.REFERENTIAL_CONSTRAINTS` metadata (no hardcoded constraint name, no cross-table `information_schema` join).
+- **No-Op Safety**: On databases already using `ON DELETE SET NULL` (including live `swsc_cmp_db` and fresh `database.sql` installs), the existing constraint (`complaints_ibfk_1`) is left untouched.
+- **Verification**:
+  - **Old CASCADE clone**: Dynamically dropped custom `legacy_custom_cascade_fk`, made `user_id` nullable, added `fk_complaints_user_set_null` (`ON DELETE SET NULL`), passed idempotent second run; deleting a user left complaints intact with `user_id = NULL`, category intact, and `complaint_status_history` intact.
+  - **Existing SET NULL clone & live `swsc_cmp_db`**: Left `complaints_ibfk_1` untouched; live counts verified unchanged (`users: 6`, `complaints: 8`, `categories: 13`, `complaint_status_history: 1`).
+- **Rollback**: Restore pre-migration SQL backup, or (only if no `NULL` `user_id` rows exist) drop `fk_complaints_user_set_null`, set `user_id INT NOT NULL`, and re-add `ON DELETE CASCADE`.
+
+---
+
+## 2B. Institutional Data Retention, Deactivation & Privacy Scope
+
+> **Important Distinction — Account Deactivation & Profile Scrubbing vs. Complete Personal-Data Erasure**:
+> The administrator action in `admin/users.php` (**Deactivate & Scrub Profile**) disables login (`is_active = 0`), increments `session_version` to revoke all active sessions, records `anonymized_at`, and scrubs account-level profile fields (`users.full_name`, `users.email`, `users.phone`). It intentionally does **not** automatically erase complaint content or evidence.
+>
+> Personal information may still exist inside:
+> - `complaints.title` and `complaints.description` (e.g., student ID numbers, room numbers, names entered by the complainant)
+> - `complaints.resolution_remarks` and `complaint_status_history.remarks`
+> - `uploads/*` image attachments (e.g., screenshots or photos containing faces or IDs)
+>
+> Because SWSC retains complaint records and audit trails for institutional governance and dispute resolution, full personal-data erasure requires an explicit, manual administrative review and redaction procedure rather than automated deletion.
 
 | Entity / Table | Retention & Deletion Policy | Rationale |
 |---|---|---|
-| **Users (`users`)** | Prefer **deactivation & anonymization** (`admin/users.php`: `is_active = 0`, `anonymized_at = NOW()`, scrub name/email/phone, increment `session_version`) over hard deletion. If a user row is ever hard-deleted, `complaints.user_id` uses `ON DELETE SET NULL`. | Preserves institutional complaint records and audit trail without retaining former users' personal contact details. |
+| **Users (`users`)** | Prefer **Account Deactivation & Profile Scrubbing** (`admin/users.php`) over hard deletion. If a user row is ever hard-deleted, `complaints.user_id` uses `ON DELETE SET NULL`. | Disables account access and removes profile contact details while keeping institutional complaint records intact. |
 | **Complaints (`complaints`)** | Owners may delete only their own unreviewed `Pending` complaints. Once an administrator transitions a complaint out of `Pending`, deletion is locked. | Prevents destruction of complaints under active review or after resolution. |
 | **Status History (`complaint_status_history`)** | Immutable append-only audit log for every creation and status transition. `changed_by` uses `ON DELETE SET NULL` so admin account removal never erases history; `complaint_id` cascades only when an unreviewed `Pending` complaint is withdrawn. | Maintains accountability across reopened complaints and administrative reviews. |
 | **Uploaded Evidence (`uploads/`)** | Stored with random filenames; removed only after the corresponding DB `UPDATE` (replacement) or `DELETE` (Pending withdrawal) commits. | Prevents broken references and orphaned files. |
 | **Login Attempts (`login_attempts`)** | Rolling 24-hour retention (auto-pruned non-blockingly). | Sufficient for 15-minute brute-force throttling without long-term IP storage. |
-| **Password Reset Data (`users.reset_token`, `password_reset_requests`)** | Only SHA-256 token hashes stored; 1-hour TTL; cleared on use or expiry; request logs auto-pruned after 24 hours. | Eliminates usable secrets at rest and bounds PII retention. |
+| **Password Reset Data (`users.reset_token`, `password_reset_requests`)** | Only SHA-256 token hashes stored; 1-hour TTL; atomically consumed on use; request logs auto-pruned after 24 hours. | Eliminates usable secrets at rest and bounds PII retention. |
 | **Teacher Invitations (`teacher_invitations`)** | Only SHA-256 token hashes stored; 24-hour TTL; single-use (`used_at` timestamp kept for onboarding audit). | Provides auditable record of who invited each faculty member without storing usable tokens. |
 | **Public Tracking Rate Limits (`tracking_rate_limits`)** | Rolling 24-hour retention (auto-pruned non-blockingly); stores IP + validity flag only (never tracking tokens). | Throttles token guessing without logging secret tokens. |
 | **Application & Security Logs (`logs/`)** | Blocked from HTTP via `logs/.htaccess`; passwords/secrets redacted; rotate periodically in production (30–90 days). | Supports incident diagnosis without secret disclosure. |
@@ -76,7 +96,7 @@ All changes were implemented in two forward-only, idempotent migration scripts a
 ### Additional Data Notes
 - **Legacy MD5 Account (`user_id = 2`)**: Confirmed 1 existing student record stores a 32-character hexadecimal MD5 hash while the remaining 5 accounts store 60-character bcrypt (`$2y$`) hashes. `verifyPassword()` verifies MD5 timing-safely via `hash_equals()` and immediately upgrades the stored hash to bcrypt on next login (verified by Playwright `tests/auth/login.spec.ts`), or the user can reset via `forgot_password.php`.
 - **Roll-Forward & Restore**:
-  - Apply migrations sequentially: `001_audit_hardening.sql` → `002_enforce_tracking_token_not_null.sql` → `003_security_remediation.sql`.
+  - Apply migrations sequentially: `001_audit_hardening.sql` → `002_enforce_tracking_token_not_null.sql` → `003_security_remediation.sql` → `004_fix_complaints_user_fk.sql`.
   - Restore from backup if required: `Get-Content swsc_cmp_backup.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db`.
 
 ---

@@ -112,5 +112,72 @@ assertTrue($threwTrackCheck, 'isTrackingRateLimited fails CLOSED on DB error');
 // 7. Recovery after DB availability returns
 assertTrue(isLoginRateLimited($conn, $testEmail, $testIp) === false, 'Rate limiter recovers cleanly when healthy DB connection returns');
 
+// 8. Atomic password-reset token consumption & true parallel two-process concurrency test
+$raceEmail = 'unit.reset.race.' . bin2hex(random_bytes(4)) . '@test.swsc.local';
+$initHash = hashPassword('InitialPass1');
+$rawRaceToken = bin2hex(random_bytes(32));
+$raceTokenHash = hashResetToken($rawRaceToken);
+
+$insRace = $conn->prepare("INSERT INTO users (full_name, email, password, phone, role, reset_token, reset_expires, session_version, is_active) VALUES ('Race User', ?, ?, '9841009999', 'student', ?, DATE_ADD(NOW(), INTERVAL 1 HOUR), 1, 1)");
+$insRace->bind_param('sss', $raceEmail, $initHash, $raceTokenHash);
+$insRace->execute();
+$raceUid = (int)$insRace->insert_id;
+
+$workerScript = sprintf(
+    'putenv("SWSC_DB_NAME=%s"); require %s; ' .
+    '$h = hashPassword("RaceNewPass9"); $uid = %d; $th = %s; ' .
+    '$conn->begin_transaction(); ' .
+    '$u = $conn->prepare("UPDATE users SET password = ?, reset_token = NULL, reset_expires = NULL, session_version = session_version + 1 WHERE user_id = ? AND reset_token = ? AND reset_expires > NOW() AND is_active = 1"); ' .
+    '$u->bind_param("sis", $h, $uid, $th); $u->execute(); $aff = $u->affected_rows; ' .
+    'if ($aff === 1) { $conn->commit(); } else { $conn->rollback(); } echo "AFFECTED=" . $aff;',
+    DB_NAME,
+    var_export(realpath(__DIR__ . '/../../includes/db.php'), true),
+    $raceUid,
+    var_export($raceTokenHash, true)
+);
+
+$phpExe = PHP_BINARY;
+$procs = [];
+$pipesList = [];
+for ($w = 0; $w < 2; $w++) {
+    $descriptors = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+    $procs[$w] = proc_open([$phpExe, '-r', $workerScript], $descriptors, $pipesList[$w]);
+    fclose($pipesList[$w][0]);
+}
+$affectedCounts = [];
+for ($w = 0; $w < 2; $w++) {
+    $out = stream_get_contents($pipesList[$w][1]);
+    fclose($pipesList[$w][1]);
+    fclose($pipesList[$w][2]);
+    proc_close($procs[$w]);
+    if (preg_match('/AFFECTED=(\d+)/', (string)$out, $m)) {
+        $affectedCounts[] = (int)$m[1];
+    }
+}
+sort($affectedCounts);
+assertTrue($affectedCounts === [0, 1], 'Two parallel OS processes racing same reset token yield exactly [0, 1] affected_rows');
+
+$chkRace = $conn->prepare('SELECT reset_token, session_version FROM users WHERE user_id = ?');
+$chkRace->bind_param('i', $raceUid);
+$chkRace->execute();
+$raceRow = $chkRace->get_result()->fetch_assoc();
+assertTrue($raceRow['reset_token'] === null && (int)$raceRow['session_version'] === 2, 'Concurrent reset clears token and increments session_version exactly once (1 -> 2)');
+
+// Expired token conditional UPDATE must affect 0 rows
+$expTokenHash = hashResetToken(bin2hex(random_bytes(32)));
+$setExp = $conn->prepare('UPDATE users SET reset_token = ?, reset_expires = DATE_SUB(NOW(), INTERVAL 1 MINUTE) WHERE user_id = ?');
+$setExp->bind_param('si', $expTokenHash, $raceUid);
+$setExp->execute();
+
+$newHash = hashPassword('ExpiredTry9');
+$tryExp = $conn->prepare('UPDATE users SET password = ?, reset_token = NULL, reset_expires = NULL, session_version = session_version + 1 WHERE user_id = ? AND reset_token = ? AND reset_expires > NOW() AND is_active = 1');
+$tryExp->bind_param('sis', $newHash, $raceUid, $expTokenHash);
+$tryExp->execute();
+assertTrue($tryExp->affected_rows === 0, 'Atomic reset UPDATE rejects expired token (affected_rows === 0)');
+
+$delRace = $conn->prepare('DELETE FROM users WHERE user_id = ?');
+$delRace->bind_param('i', $raceUid);
+$delRace->execute();
+
 echo "\nUnit test summary: PASSED=$passed FAILED=$failed\n";
 exit($failed > 0 ? 1 : 0);

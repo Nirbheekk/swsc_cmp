@@ -94,7 +94,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             }
         }
         safeRedirect('users.php');
-    } elseif ($action === 'anonymize_user') {
+    } elseif ($action === 'deactivate_scrub_user' || $action === 'anonymize_user') {
         $targetId = (int)($_POST['target_user_id'] ?? 0);
         if ($targetId <= 0 || $targetId === $adminId) {
             $_SESSION['admin_users_error'] = 'You cannot deactivate your own administrator account.';
@@ -105,20 +105,20 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             $target = $stmt->get_result()->fetch_assoc();
 
             if (!$target || (int)$target['is_active'] !== 1) {
-                $_SESSION['admin_users_error'] = 'Only active student or teacher accounts can be deactivated and anonymized.';
+                $_SESSION['admin_users_error'] = 'Only active student or teacher accounts can be deactivated and have their profile scrubbed.';
             } else {
-                $anonName = 'Former User #' . $targetId;
-                $anonEmail = 'anonymized_' . $targetId . '_' . bin2hex(random_bytes(4)) . '@removed.local';
+                $scrubbedName = 'Former User #' . $targetId;
+                $scrubbedEmail = 'deactivated_' . $targetId . '_' . bin2hex(random_bytes(4)) . '@removed.local';
                 $lockedPass = hashPassword(bin2hex(random_bytes(24)));
 
                 $upd = $conn->prepare(
                     'UPDATE users SET full_name = ?, email = ?, phone = NULL, password = ?, reset_token = NULL, reset_expires = NULL, is_active = 0, anonymized_at = NOW(), session_version = session_version + 1 WHERE user_id = ?'
                 );
-                $upd->bind_param('sssi', $anonName, $anonEmail, $lockedPass, $targetId);
+                $upd->bind_param('sssi', $scrubbedName, $scrubbedEmail, $lockedPass, $targetId);
                 $upd->execute();
 
-                logSecurityEvent('ADMIN_ANONYMIZE_USER', 'admin_id=' . $adminId . ' target_user_id=' . $targetId);
-                $_SESSION['admin_users_success'] = 'User #' . $targetId . ' has been deactivated and anonymized. All associated complaint records and audit history have been preserved.';
+                logSecurityEvent('ADMIN_DEACTIVATE_SCRUB_USER', 'admin_id=' . $adminId . ' target_user_id=' . $targetId);
+                $_SESSION['admin_users_success'] = 'User #' . $targetId . ' account has been deactivated and profile contact fields scrubbed. Institutional complaint records, remarks, status history, and attachments remain preserved (review those manually if full personal-data redaction is required).';
             }
         }
         safeRedirect('users.php');
@@ -207,7 +207,7 @@ include __DIR__ . '/../includes/header.php';
               <?php if ((int)$u['is_active'] === 1): ?>
                 <span class="badge bg-success">Active</span>
               <?php else: ?>
-                <span class="badge bg-secondary">Anonymized / Inactive</span>
+                <span class="badge bg-secondary">Deactivated (Profile Scrubbed)</span>
               <?php endif; ?>
             </td>
             <td><?php echo (int)$u['complaint_count']; ?></td>
@@ -222,12 +222,12 @@ include __DIR__ . '/../includes/header.php';
                   </button>
                 </form>
                 <?php if ($u['role'] !== 'admin'): ?>
-                  <form method="POST" class="d-inline" data-confirm="Deactivate and anonymize this account? All complaint records and audit history will be preserved.">
+                  <form method="POST" class="d-inline" data-confirm="Deactivate login and scrub profile contact fields (name, email, phone)? Existing complaint titles, descriptions, resolution remarks, status history, and attachments will be retained and may still contain personal information.">
                     <?php echo csrfField(); ?>
-                    <input type="hidden" name="action" value="anonymize_user">
+                    <input type="hidden" name="action" value="deactivate_scrub_user">
                     <input type="hidden" name="target_user_id" value="<?php echo (int)$u['user_id']; ?>">
                     <button type="submit" class="btn btn-sm btn-outline-danger mb-1" data-testid="admin-anonymize-user-<?php echo (int)$u['user_id']; ?>">
-                      <i class="bi bi-person-x"></i> Anonymize
+                      <i class="bi bi-person-x"></i> Deactivate &amp; Scrub Profile
                     </button>
                   </form>
                 <?php endif; ?>
