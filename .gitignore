@@ -1,4 +1,4 @@
-# Ignore runtime uploads (keep the folder + its protection .htaccess)
+# Ignore runtime uploads (keep folder and security .htaccess)
 uploads/*
 !uploads/.gitkeep
 !uploads/.htaccess
@@ -6,9 +6,18 @@ uploads/*
 # Ignore empty leftover folders
 uplodes/
 
-# Local web-server logs and mail error logs
+# Ignore runtime logs (keep folder and security .htaccess)
 *.log
-logs/
+logs/*
+!logs/.htaccess
 
-# Local email credentials - never push your App Password to a repo
+# Local email credentials - never push secrets to repository
 includes/mail_config.php
+.env
+.env.*
+
+# Playwright / Node test artifacts
+node_modules/
+playwright-report/
+test-results/
+blob-report/

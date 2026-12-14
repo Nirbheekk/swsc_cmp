@@ -1,57 +1,282 @@
 <?php
-define('DB_HOST', 'localhost');
-define('DB_USER', 'root');
-define('DB_PASS', '');
-define('DB_NAME', 'swsc_cmp_db');
+declare(strict_types=1);
 
-require_once __DIR__ . '/mail_config.php';
-if (file_exists(__DIR__ . '/mail_config.php')) {
+define('PROJECT_ROOT', realpath(__DIR__ . '/..') ?: dirname(__DIR__));
+
+// Database defaults (override via environment variables in staging/production/tests)
+if (!defined('DB_HOST')) {
+    define('DB_HOST', getenv('SWSC_DB_HOST') !== false ? (string)getenv('SWSC_DB_HOST') : 'localhost');
+}
+if (!defined('DB_USER')) {
+    define('DB_USER', getenv('SWSC_DB_USER') !== false ? (string)getenv('SWSC_DB_USER') : 'root');
+}
+if (!defined('DB_PASS')) {
+    define('DB_PASS', getenv('SWSC_DB_PASS') !== false ? (string)getenv('SWSC_DB_PASS') : '');
+}
+if (!defined('DB_NAME')) {
+    define('DB_NAME', getenv('SWSC_DB_NAME') !== false ? (string)getenv('SWSC_DB_NAME') : 'swsc_cmp_db');
+}
+
+// Load local mail configuration safely (falls back to placeholder template on fresh installs)
+if (is_file(__DIR__ . '/mail_config.php')) {
     require_once __DIR__ . '/mail_config.php';
-} else {
-    // Fresh installs fall back to the placeholder template (no secrets committed)
+} elseif (is_file(__DIR__ . '/mail_config.example.php')) {
     require_once __DIR__ . '/mail_config.example.php';
 }
 
-// Set mysqli to throw exceptions on errors so bad SQL fails loudly
+/**
+ * Retrieve configuration value with environment variable precedence over PHP constants.
+ * Env var name format: SWSC_<CONSTANT_NAME> (e.g. SWSC_MAIL_HOST, SWSC_BASE_URL).
+ */
+function getAppConfig(string $name, $default = '') {
+    $envVal = getenv('SWSC_' . $name);
+    if ($envVal !== false) {
+        return $envVal;
+    }
+    if (defined($name)) {
+        return constant($name);
+    }
+    return $default;
+}
+
+date_default_timezone_set((string)getAppConfig('TIMEZONE', 'Asia/Kathmandu'));
+
+/** Append an application error message to logs/app_errors.log without exposing secrets */
+function logAppError(string $context, string $message): void {
+    $dir = PROJECT_ROOT . '/logs';
+    if (!is_dir($dir)) {
+        mkdir($dir, 0775, true);
+    }
+    $cleanMessage = sanitizeSecretFromLog($message);
+    $line = '[' . date('Y-m-d H:i:s') . "] [$context] $cleanMessage" . PHP_EOL;
+    file_put_contents($dir . '/app_errors.log', $line, FILE_APPEND | LOCK_EX);
+}
+
+/** Redact configured SMTP or DB passwords from log messages */
+function sanitizeSecretFromLog(string $text): string {
+    $secrets = [
+        (string)getAppConfig('MAIL_PASSWORD', ''),
+        DB_PASS,
+    ];
+    foreach ($secrets as $secret) {
+        if ($secret !== '' && strlen($secret) >= 4) {
+            $text = str_replace($secret, '[REDACTED]', $text);
+        }
+    }
+    return str_replace(["\r", "\n"], ' ', $text);
+}
+
+/** Determine whether the current HTTP request uses HTTPS */
+function isHttpsRequest(): bool {
+    if (!empty($_SERVER['HTTPS']) && strtolower((string)$_SERVER['HTTPS']) !== 'off') {
+        return true;
+    }
+    if ((int)($_SERVER['SERVER_PORT'] ?? 0) === 443) {
+        return true;
+    }
+    if (strtolower((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https') {
+        return true;
+    }
+    return false;
+}
+
+/** Emit baseline security headers for all web responses */
+function sendSecurityHeaders(): void {
+    if (PHP_SAPI === 'cli' || headers_sent()) {
+        return;
+    }
+    header_remove('X-Powered-By');
+    header('X-Content-Type-Options: nosniff');
+    header('X-Frame-Options: DENY');
+    header('Referrer-Policy: strict-origin-when-cross-origin');
+    header('Permissions-Policy: camera=(), microphone=(), geolocation=()');
+    header(
+        "Content-Security-Policy: default-src 'self'; " .
+        "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; " .
+        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; " .
+        "font-src 'self' https://cdn.jsdelivr.net; " .
+        "img-src 'self' data:; " .
+        "form-action 'self'; " .
+        "frame-ancestors 'none'; " .
+        "base-uri 'self'"
+    );
+    if (isHttpsRequest()) {
+        header('Strict-Transport-Security: max-age=31536000; includeSubDomains');
+    }
+}
+
+sendSecurityHeaders();
+
+// Register safe fallback exception handler for web requests
+if (PHP_SAPI !== 'cli') {
+    set_exception_handler(function (\Throwable $e): void {
+        logAppError('UNCAUGHT_EXCEPTION', get_class($e) . ': ' . $e->getMessage() . ' in ' . basename($e->getFile()) . ':' . $e->getLine());
+        if (!headers_sent()) {
+            http_response_code(500);
+            header('Content-Type: text/html; charset=UTF-8');
+        }
+        echo '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">'
+            . '<title>Service Error - SWSC Complaint Portal</title>'
+            . '<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet"></head>'
+            . '<body class="bg-light"><div class="container mt-5"><div class="alert alert-danger shadow-sm">'
+            . '<h5 class="alert-heading">Something went wrong</h5>'
+            . '<p class="mb-0">An unexpected server error occurred. Please try again later.</p>'
+            . '</div></div></body></html>';
+        exit();
+    });
+}
+
+// Configure mysqli to throw exceptions so failures are caught and logged cleanly
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 
-$conn = new mysqli(DB_HOST, DB_USER, DB_PASS, DB_NAME);
-if ($conn->connect_error) {
-    die("Connection failed: " . $conn->connect_error);
+try {
+    $conn = new mysqli(DB_HOST, DB_USER, DB_PASS, DB_NAME);
+    $conn->set_charset('utf8mb4');
+} catch (\mysqli_sql_exception $e) {
+    logAppError('DB_CONNECT', $e->getMessage());
+    if (PHP_SAPI === 'cli') {
+        throw $e;
+    }
+    http_response_code(500);
+    exit('Service temporarily unavailable. Please try again later.');
 }
-$conn->set_charset('utf8mb4');
-if (session_status() === PHP_SESSION_NONE) {
+
+// Configure hardened session cookies and enforce idle timeout
+if (session_status() === PHP_SESSION_NONE && PHP_SAPI !== 'cli') {
+    ini_set('session.use_strict_mode', '1');
+    ini_set('session.use_only_cookies', '1');
+    session_set_cookie_params([
+        'lifetime' => 0,
+        'path'     => '/',
+        'secure'   => isHttpsRequest(),
+        'httponly' => true,
+        'samesite' => 'Lax',
+    ]);
     session_start();
 }
 
+$sessionTimeout = max(5, (int)getAppConfig('SESSION_TIMEOUT', 1800));
+if (isset($_SESSION['user_id'])) {
+    $lastActivity = (int)($_SESSION['last_activity'] ?? time());
+    if ((time() - $lastActivity) > $sessionTimeout) {
+        $_SESSION = [];
+        session_regenerate_id(true);
+        $_SESSION['auth_error'] = 'Your session has expired due to inactivity. Please log in again.';
+    } else {
+        $_SESSION['last_activity'] = time();
+    }
+}
+
 // ============================================================
-// HELPER FUNCTIONS
+// OUTPUT, ROLE & REDIRECT HELPERS
 // ============================================================
 
 /** Escape output safely for HTML (prevents XSS) */
-function e($value) {
-    return htmlspecialchars((string)$value, ENT_QUOTES, 'UTF-8');
+function e($value): string {
+    return htmlspecialchars((string)($value ?? ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 
+/** Validate that a role string is one of the allowed application roles */
+function isValidRole(?string $role): bool {
+    return in_array($role, ['admin', 'student', 'teacher'], true);
+}
+
+/** Build a safe relative dashboard path for a given role */
+function dashboardPathForRole(?string $role, string $prefix = ''): string {
+    switch ($role) {
+        case 'admin':   return $prefix . 'admin/dashboard.php';
+        case 'student': return $prefix . 'student/dashboard.php';
+        case 'teacher': return $prefix . 'teacher/dashboard.php';
+        default:        return $prefix . 'index.php';
+    }
+}
+
+/** Redirect only to internal relative application paths (prevents open redirects) */
+function safeRedirect(string $relativePath): void {
+    $clean = str_replace(["\r", "\n"], '', trim($relativePath));
+    if ($clean === '' || preg_match('#^(?:[a-z][a-z0-9+\-.]*:|//)#i', $clean)) {
+        $clean = 'index.php';
+    }
+    header('Location: ' . $clean);
+    exit();
+}
+
+function redirectByRole(?string $role): void {
+    safeRedirect(dashboardPathForRole($role));
+}
+
+function checkRole($allowedRoles, string $prefix = '../'): void {
+    if (!isset($_SESSION['user_id']) || !isset($_SESSION['role']) || !isValidRole((string)$_SESSION['role'])) {
+        safeRedirect($prefix . 'login.php');
+    }
+    if (!in_array($_SESSION['role'], (array)$allowedRoles, true)) {
+        http_response_code(403);
+        safeRedirect(dashboardPathForRole((string)$_SESSION['role'], $prefix));
+    }
+}
+
+/** Completely destroy the active user session and expire its cookie */
+function destroyUserSession(): void {
+    $_SESSION = [];
+    if (ini_get('session.use_cookies')) {
+        $params = session_get_cookie_params();
+        setcookie(
+            session_name(),
+            '',
+            [
+                'expires'  => time() - 42000,
+                'path'     => $params['path'] ?: '/',
+                'domain'   => $params['domain'] ?: '',
+                'secure'   => (bool)$params['secure'],
+                'httponly' => (bool)$params['httponly'],
+                'samesite' => $params['samesite'] ?: 'Lax',
+            ]
+        );
+    }
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        session_destroy();
+    }
+}
+
+// ============================================================
+// AUTHENTICATION, PASSWORD & RATE-LIMITING HELPERS
+// ============================================================
+
 /** Hash a password using bcrypt */
-function hashPassword($password) {
+function hashPassword(string $password): string {
     return password_hash($password, PASSWORD_DEFAULT);
+}
+
+/** Enforce password policy for new accounts and password resets */
+function validatePasswordStrength(string $password): ?string {
+    if (strlen($password) < 8) {
+        return 'Password must be at least 8 characters long.';
+    }
+    if (!preg_match('/[A-Za-z]/', $password) || !preg_match('/\d/', $password)) {
+        return 'Password must include at least one letter and one number.';
+    }
+    return null;
 }
 
 /**
  * Verify a password.
- * Supports both new bcrypt hashes and legacy MD5 hashes from the old system.
- * When an MD5 hash is verified, it is transparently upgraded to bcrypt.
+ * Supports bcrypt hashes and transparently upgrades legacy MD5 hashes on login.
  */
-function verifyPassword($password, $storedHash, $userId = null, $conn = null) {
+function verifyPassword(string $password, string $storedHash, ?int $userId = null, ?mysqli $conn = null): bool {
     if (password_verify($password, $storedHash)) {
+        if ($userId && $conn && password_needs_rehash($storedHash, PASSWORD_DEFAULT)) {
+            $newHash = hashPassword($password);
+            $stmt = $conn->prepare('UPDATE users SET password = ? WHERE user_id = ?');
+            $stmt->bind_param('si', $newHash, $userId);
+            $stmt->execute();
+        }
         return true;
     }
     // Legacy MD5 support (auto-migration to bcrypt)
-    if (strlen($storedHash) === 32 && ctype_xdigit($storedHash) && md5($password) === $storedHash) {
+    if (strlen($storedHash) === 32 && ctype_xdigit($storedHash) && hash_equals(strtolower($storedHash), md5($password))) {
         if ($userId && $conn) {
             $newHash = hashPassword($password);
-            $stmt = $conn->prepare("UPDATE users SET password = ? WHERE user_id = ?");
+            $stmt = $conn->prepare('UPDATE users SET password = ? WHERE user_id = ?');
             $stmt->bind_param('si', $newHash, $userId);
             $stmt->execute();
         }
@@ -60,61 +285,65 @@ function verifyPassword($password, $storedHash, $userId = null, $conn = null) {
     return false;
 }
 
-function generateTrackingId($conn) {
-    $prefix = 'CMP-';
-    for ($i = 0; $i < 5; $i++) {
-        $stmt = $conn->prepare("SELECT MAX(complaint_id) as max_id FROM complaints");
+/** Hash password reset tokens before storing in the database */
+function hashResetToken(string $rawToken): string {
+    return hash('sha256', $rawToken);
+}
+
+/** Determine the client IP address safely */
+function getClientIp(): string {
+    $ip = (string)($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1');
+    return filter_var($ip, FILTER_VALIDATE_IP) ? $ip : '0.0.0.0';
+}
+
+/** Check if login is temporarily throttled for an email/IP combination */
+function isLoginRateLimited(mysqli $conn, string $email, string $ip, int $maxPerEmail = 5, int $windowSeconds = 900): bool {
+    try {
+        $emailNorm = strtolower(trim($email));
+
+        $stmt = $conn->prepare('SELECT COUNT(*) AS cnt FROM login_attempts WHERE email = ? AND ip_address = ? AND attempted_at >= DATE_SUB(NOW(), INTERVAL ? SECOND)');
+        $stmt->bind_param('ssi', $emailNorm, $ip, $windowSeconds);
         $stmt->execute();
-        $row = $stmt->get_result()->fetch_assoc();
-        $next = (int)$row['max_id'] + 1;
-        $tracking = $prefix . str_pad($next, 3, '0', STR_PAD_LEFT);
-
-        // Guard against collisions (e.g. after deletions)
-        $check = $conn->prepare("SELECT complaint_id FROM complaints WHERE tracking_id = ?");
-        $check->bind_param('s', $tracking);
-        $check->execute();
-        if ($check->get_result()->num_rows === 0) {
-            return $tracking;
+        $cnt = (int)$stmt->get_result()->fetch_assoc()['cnt'];
+        if ($cnt >= $maxPerEmail) {
+            return true;
         }
+
+        $ipStmt = $conn->prepare('SELECT COUNT(*) AS cnt FROM login_attempts WHERE ip_address = ? AND attempted_at >= DATE_SUB(NOW(), INTERVAL ? SECOND)');
+        $ipStmt->bind_param('si', $ip, $windowSeconds);
+        $ipStmt->execute();
+        $ipCnt = (int)$ipStmt->get_result()->fetch_assoc()['cnt'];
+        return $ipCnt >= ($maxPerEmail * 4);
+    } catch (\Throwable $e) {
+        logAppError('RATE_LIMIT_CHECK', $e->getMessage());
+        return false;
     }
-    // Extreme fallback (should never happen) - random unique suffix
-    return $prefix . strtoupper(substr(uniqid(), -6));
 }
 
-function getStatusBadge($status) {
-    $badges = [
-        'Pending' => 'warning',
-        'Under Review' => 'info',
-        'In Progress' => 'primary',
-        'Resolved' => 'success',
-        'Rejected' => 'danger'
-    ];
-    return '<span class="badge bg-' . ($badges[$status] ?? 'secondary') . '">' . e($status) . '</span>';
-}
+/** Record a failed login attempt */
+function recordFailedLogin(mysqli $conn, string $email, string $ip): void {
+    try {
+        $emailNorm = strtolower(trim($email));
+        $stmt = $conn->prepare('INSERT INTO login_attempts (email, ip_address) VALUES (?, ?)');
+        $stmt->bind_param('ss', $emailNorm, $ip);
+        $stmt->execute();
 
-function getPriorityBadge($priority) {
-    $badges = ['High' => 'danger', 'Medium' => 'warning', 'Low' => 'success'];
-    return '<span class="badge bg-' . ($badges[$priority] ?? 'secondary') . '">' . e($priority) . '</span>';
-}
-
-function redirectByRole($role) {
-    switch($role) {
-        case 'admin': header("Location: admin/dashboard.php"); break;
-        case 'student': header("Location: student/dashboard.php"); break;
-        case 'teacher': header("Location: teacher/dashboard.php"); break;
-        default: header("Location: index.php");
+        // Periodically prune entries older than 24 hours
+        $conn->query('DELETE FROM login_attempts WHERE attempted_at < DATE_SUB(NOW(), INTERVAL 24 HOUR)');
+    } catch (\Throwable $e) {
+        logAppError('RATE_LIMIT_RECORD', $e->getMessage());
     }
-    exit();
 }
 
-function checkRole($allowedRoles) {
-    if (!isset($_SESSION['user_id']) || !isset($_SESSION['role'])) {
-        header("Location: ../login.php");
-        exit();
-    }
-    if (!in_array($_SESSION['role'], (array)$allowedRoles)) {
-        header("Location: ../index.php");
-        exit();
+/** Clear failed login attempts after successful authentication */
+function clearFailedLogins(mysqli $conn, string $email, string $ip): void {
+    try {
+        $emailNorm = strtolower(trim($email));
+        $stmt = $conn->prepare('DELETE FROM login_attempts WHERE email = ? AND ip_address = ?');
+        $stmt->bind_param('ss', $emailNorm, $ip);
+        $stmt->execute();
+    } catch (\Throwable $e) {
+        logAppError('RATE_LIMIT_CLEAR', $e->getMessage());
     }
 }
 
@@ -123,75 +352,398 @@ function checkRole($allowedRoles) {
 // ============================================================
 
 /** Get (and lazily create) the session CSRF token */
-function csrfToken() {
+function csrfToken(): string {
     if (empty($_SESSION['csrf_token'])) {
         $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
     }
-    return $_SESSION['csrf_token'];
+    return (string)$_SESSION['csrf_token'];
 }
 
-/** Print a hidden CSRF field to embed in forms */
-function csrfField() {
+/** Return a hidden CSRF input field for forms */
+function csrfField(): string {
     return '<input type="hidden" name="csrf_token" value="' . e(csrfToken()) . '">';
 }
 
-/** Validate the submitted CSRF token against the session token */
-function csrfCheck() {
-    $token = $_POST['csrf_token'] ?? ($_GET['csrf_token'] ?? '');
-    if (empty($_SESSION['csrf_token']) || !hash_equals($_SESSION['csrf_token'], (string)$token)) {
+/** Validate the submitted POST CSRF token against the session token */
+function csrfCheck(): bool {
+    if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+        http_response_code(405);
+        exit('Method not allowed.');
+    }
+    $token = $_POST['csrf_token'] ?? '';
+    if (!is_string($token) || empty($_SESSION['csrf_token']) || !hash_equals((string)$_SESSION['csrf_token'], $token)) {
         http_response_code(403);
-        die('Invalid security token. Please go back, reload the page and try again.');
+        echo '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">'
+            . '<title>Security Error - SWSC Complaint Portal</title>'
+            . '<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet"></head>'
+            . '<body class="bg-light"><div class="container mt-5"><div class="alert alert-danger shadow-sm">'
+            . '<h5 class="alert-heading">Invalid Security Token</h5>'
+            . '<p class="mb-0">Your request could not be verified. Please go back, reload the page, and try again.</p>'
+            . '</div></div></body></html>';
+        exit();
     }
     return true;
 }
 
 // ============================================================
-// IMAGE UPLOAD HANDLING
+// COMPLAINT, TRACKING & FILTER HELPERS
 // ============================================================
 
 /**
- * Validate and store an uploaded image.
- * Returns the stored path on success, null if no file uploaded, false on rejection.
+ * Generate a cryptographically random, non-sequential Tracking ID (e.g. CMP-4F8A2B1C).
+ * Prevents sequential enumeration while preserving backward compatibility with legacy CMP-001 IDs.
  */
-function saveUploadedImage($fileKey, $destDir) {
-    if (empty($_FILES[$fileKey]['name']) || ($_FILES[$fileKey]['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
-        return null;
+function generateTrackingId(mysqli $conn): string {
+    for ($i = 0; $i < 10; $i++) {
+        $tracking = 'CMP-' . strtoupper(bin2hex(random_bytes(4)));
+        $check = $conn->prepare('SELECT complaint_id FROM complaints WHERE tracking_id = ?');
+        $check->bind_param('s', $tracking);
+        $check->execute();
+        if ($check->get_result()->num_rows === 0) {
+            return $tracking;
+        }
     }
-    $file = $_FILES[$fileKey];
+    return 'CMP-' . strtoupper(bin2hex(random_bytes(6)));
+}
 
-    if ($file['size'] > 2 * 1024 * 1024) {
-        return false; // bigger than 2MB
+/** Generate a 32-character random public tracking token */
+function generateTrackingToken(): string {
+    return bin2hex(random_bytes(16));
+}
+
+/** Validate that a category_id exists in the categories table */
+function validateCategoryExists(mysqli $conn, int $categoryId): bool {
+    if ($categoryId <= 0) {
+        return false;
+    }
+    $stmt = $conn->prepare('SELECT category_id FROM categories WHERE category_id = ?');
+    $stmt->bind_param('i', $categoryId);
+    $stmt->execute();
+    return $stmt->get_result()->num_rows === 1;
+}
+
+/**
+ * Atomically insert a complaint with unique tracking_id/tracking_token and initial history row.
+ * Retries safely on duplicate-key race conditions (errno 1062).
+ */
+function createComplaintRecord(
+    mysqli $conn,
+    int $userId,
+    int $categoryId,
+    string $title,
+    string $description,
+    ?string $imagePath,
+    string $priority,
+    int $isAnonymous
+): array {
+    $maxAttempts = 5;
+    for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
+        $trackingId = generateTrackingId($conn);
+        $trackingToken = generateTrackingToken();
+
+        $conn->begin_transaction();
+        try {
+            $stmt = $conn->prepare(
+                'INSERT INTO complaints (tracking_id, tracking_token, user_id, category_id, title, description, image_path, priority, is_anonymous) ' .
+                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            );
+            $stmt->bind_param('ssiissssi', $trackingId, $trackingToken, $userId, $categoryId, $title, $description, $imagePath, $priority, $isAnonymous);
+            $stmt->execute();
+            $complaintId = (int)$stmt->insert_id;
+
+            $hist = $conn->prepare(
+                "INSERT INTO complaint_status_history (complaint_id, old_status, new_status, changed_by, remarks) VALUES (?, NULL, 'Pending', ?, 'Complaint submitted')"
+            );
+            $hist->bind_param('ii', $complaintId, $userId);
+            $hist->execute();
+
+            $conn->commit();
+            return [
+                'complaint_id'   => $complaintId,
+                'tracking_id'    => $trackingId,
+                'tracking_token' => $trackingToken,
+            ];
+        } catch (\mysqli_sql_exception $e) {
+            $conn->rollback();
+            if ($e->getCode() === 1062 && $attempt < $maxAttempts) {
+                continue;
+            }
+            throw $e;
+        }
+    }
+    throw new \RuntimeException('Unable to allocate a unique tracking ID.');
+}
+
+/** Shared complaint filter builder used by admin/complaints.php and admin/export.php */
+function buildComplaintFilters(array $input): array {
+    $where = '1=1';
+    $params = [];
+    $types = '';
+    $active = [];
+
+    $validStatuses = ['Pending', 'Under Review', 'In Progress', 'Resolved', 'Rejected'];
+    $validPriorities = ['High', 'Medium', 'Low'];
+    $validRoles = ['student', 'teacher'];
+
+    $status = (string)($input['status'] ?? '');
+    if (in_array($status, $validStatuses, true)) {
+        $where .= ' AND c.status = ?';
+        $params[] = $status;
+        $types .= 's';
+        $active['status'] = $status;
     }
 
-    $allowed = ['jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png', 'gif' => 'image/gif', 'webp' => 'image/webp'];
-    $ext = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
-    $mime = (new finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name']);
-
-    if (!isset($allowed[$ext]) || $allowed[$ext] !== $mime) {
-        return false; // not an allowed image type
+    $priority = (string)($input['priority'] ?? '');
+    if (in_array($priority, $validPriorities, true)) {
+        $where .= ' AND c.priority = ?';
+        $params[] = $priority;
+        $types .= 's';
+        $active['priority'] = $priority;
     }
 
-    $destDir = rtrim($destDir, '/');
-    if (!is_dir($destDir)) {
-        mkdir($destDir, 0775, true);
+    $role = (string)($input['role'] ?? '');
+    if (in_array($role, $validRoles, true)) {
+        $where .= ' AND u.role = ?';
+        $params[] = $role;
+        $types .= 's';
+        $active['role'] = $role;
     }
-    $target = $destDir . '/' . time() . '_' . bin2hex(random_bytes(6)) . '.' . $ext;
-    return move_uploaded_file($file['tmp_name'], $target) ? $target : false;
+
+    $dateFrom = trim((string)($input['date_from'] ?? ''));
+    if ($dateFrom !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateFrom)) {
+        $where .= ' AND c.created_at >= ?';
+        $params[] = $dateFrom . ' 00:00:00';
+        $types .= 's';
+        $active['date_from'] = $dateFrom;
+    }
+
+    $dateTo = trim((string)($input['date_to'] ?? ''));
+    if ($dateTo !== '' && preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateTo)) {
+        $where .= ' AND c.created_at <= ?';
+        $params[] = $dateTo . ' 23:59:59';
+        $types .= 's';
+        $active['date_to'] = $dateTo;
+    }
+
+    $q = trim((string)($input['q'] ?? ''));
+    if ($q !== '') {
+        $where .= ' AND (c.tracking_id LIKE ? OR c.title LIKE ?)';
+        $like = '%' . $q . '%';
+        $params[] = $like;
+        $params[] = $like;
+        $types .= 'ss';
+        $active['q'] = $q;
+    }
+
+    return [
+        'where'  => $where,
+        'types'  => $types,
+        'params' => $params,
+        'active' => $active,
+    ];
+}
+
+/** Neutralize spreadsheet formula injection in CSV export cells */
+function sanitizeCsvCell($value): string {
+    $str = (string)($value ?? '');
+    if ($str !== '' && preg_match('/^[\s]*[=+\-@\t\r]/', $str)) {
+        return "'" . $str;
+    }
+    return $str;
+}
+
+function getStatusBadge(string $status): string {
+    $badges = [
+        'Pending'      => 'warning text-dark',
+        'Under Review' => 'info text-dark',
+        'In Progress'  => 'primary',
+        'Resolved'     => 'success',
+        'Rejected'     => 'danger',
+    ];
+    return '<span class="badge bg-' . ($badges[$status] ?? 'secondary') . '">' . e($status) . '</span>';
+}
+
+function getPriorityBadge(string $priority): string {
+    $badges = [
+        'High'   => 'danger',
+        'Medium' => 'warning text-dark',
+        'Low'    => 'success',
+    ];
+    return '<span class="badge bg-' . ($badges[$priority] ?? 'secondary') . '">' . e($priority) . '</span>';
 }
 
 // ============================================================
-// EMAIL FUNCTIONS (PHPMailer + SMTP, Gmail by default)
+// CENTRALIZED IMAGE UPLOAD HANDLING
 // ============================================================
 
 /**
- * Positional placeholder replacement like PHP's strtr but flexible for email bodies.
- * Replaces {key} tokens in an HTML email template.
+ * Validate and store an uploaded image into PROJECT_ROOT/uploads with a random filename.
+ * Always distinguishes between no file uploaded vs upload/validation errors.
+ *
+ * @return array{status: 'none'|'ok'|'error', path: ?string, error: ?string}
  */
-function emailTemplate($title, $intro, $bodyHtml, $buttonText = '', $buttonUrl = '') {
+function handleImageUpload(string $fileKey): array {
+    if (!isset($_FILES[$fileKey]) || !is_array($_FILES[$fileKey])) {
+        return ['status' => 'none', 'path' => null, 'error' => null];
+    }
+
+    $file = $_FILES[$fileKey];
+    $errorCode = (int)($file['error'] ?? UPLOAD_ERR_NO_FILE);
+
+    if ($errorCode === UPLOAD_ERR_NO_FILE) {
+        return ['status' => 'none', 'path' => null, 'error' => null];
+    }
+
+    if ($errorCode !== UPLOAD_ERR_OK) {
+        $errorMessages = [
+            UPLOAD_ERR_INI_SIZE   => 'Uploaded image exceeds the maximum allowed size of 2 MB.',
+            UPLOAD_ERR_FORM_SIZE  => 'Uploaded image exceeds the maximum allowed size of 2 MB.',
+            UPLOAD_ERR_PARTIAL    => 'Image upload was interrupted. Please try again.',
+            UPLOAD_ERR_NO_TMP_DIR => 'Server temporary upload folder is unavailable.',
+            UPLOAD_ERR_CANT_WRITE => 'Server failed to store the uploaded image.',
+            UPLOAD_ERR_EXTENSION  => 'Image upload was blocked by server configuration.',
+        ];
+        return [
+            'status' => 'error',
+            'path'   => null,
+            'error'  => $errorMessages[$errorCode] ?? 'Image upload failed. Please try again.',
+        ];
+    }
+
+    $tmpName = (string)($file['tmp_name'] ?? '');
+    if ($tmpName === '' || !is_uploaded_file($tmpName)) {
+        return ['status' => 'error', 'path' => null, 'error' => 'Invalid upload source.'];
+    }
+
+    $size = (int)($file['size'] ?? 0);
+    if ($size <= 0) {
+        return ['status' => 'error', 'path' => null, 'error' => 'Uploaded image file is empty.'];
+    }
+    if ($size > 2 * 1024 * 1024) {
+        return ['status' => 'error', 'path' => null, 'error' => 'File is too large. Maximum allowed image size is 2 MB.'];
+    }
+
+    $originalName = basename((string)($file['name'] ?? ''));
+    // Reject suspicious double-extension executable filenames (e.g. shell.php.jpg)
+    if (preg_match('/\.(php\d?|phtml|phar|pl|py|cgi|sh|exe|bat|cmd|asp|aspx|jsp|html?|js|svg)\./i', $originalName)) {
+        return ['status' => 'error', 'path' => null, 'error' => 'Disallowed filename pattern detected. Please rename the image and try again.'];
+    }
+
+    $allowed = [
+        'jpg'  => ['mime' => 'image/jpeg', 'type' => IMAGETYPE_JPEG],
+        'jpeg' => ['mime' => 'image/jpeg', 'type' => IMAGETYPE_JPEG],
+        'png'  => ['mime' => 'image/png',  'type' => IMAGETYPE_PNG],
+        'gif'  => ['mime' => 'image/gif',  'type' => IMAGETYPE_GIF],
+        'webp' => ['mime' => 'image/webp', 'type' => IMAGETYPE_WEBP],
+    ];
+
+    $ext = strtolower(pathinfo($originalName, PATHINFO_EXTENSION));
+    if (!isset($allowed[$ext])) {
+        return ['status' => 'error', 'path' => null, 'error' => 'Invalid file format. Allowed formats: JPEG, PNG, GIF, or WebP.'];
+    }
+
+    $finfo = new \finfo(FILEINFO_MIME_TYPE);
+    $detectedMime = (string)$finfo->file($tmpName);
+    if ($detectedMime !== $allowed[$ext]['mime']) {
+        return ['status' => 'error', 'path' => null, 'error' => 'File content does not match an allowed image type (JPEG, PNG, GIF, or WebP).'];
+    }
+
+    $imgInfo = @getimagesize($tmpName);
+    if ($imgInfo === false || (int)($imgInfo[0] ?? 0) <= 0 || (int)($imgInfo[1] ?? 0) <= 0 || (int)($imgInfo[2] ?? 0) !== $allowed[$ext]['type']) {
+        return ['status' => 'error', 'path' => null, 'error' => 'Uploaded file is not a valid image.'];
+    }
+
+    $uploadDir = PROJECT_ROOT . '/uploads';
+    if (!is_dir($uploadDir) && !mkdir($uploadDir, 0755, true) && !is_dir($uploadDir)) {
+        logAppError('UPLOAD_DIR', 'Could not create uploads directory.');
+        return ['status' => 'error', 'path' => null, 'error' => 'Could not prepare upload storage directory.'];
+    }
+
+    $canonicalExt = ($ext === 'jpeg') ? 'jpg' : $ext;
+    $randomName = time() . '_' . bin2hex(random_bytes(10)) . '.' . $canonicalExt;
+    $absoluteTarget = $uploadDir . '/' . $randomName;
+
+    if (!move_uploaded_file($tmpName, $absoluteTarget)) {
+        logAppError('UPLOAD_MOVE', 'move_uploaded_file failed for ' . $randomName);
+        return ['status' => 'error', 'path' => null, 'error' => 'Failed to save uploaded image.'];
+    }
+    @chmod($absoluteTarget, 0644);
+
+    return [
+        'status' => 'ok',
+        'path'   => 'uploads/' . $randomName,
+        'error'  => null,
+    ];
+}
+
+/** Backward-compatible wrapper around handleImageUpload() */
+function saveUploadedImage(string $fileKey, string $destDir = 'uploads') {
+    $res = handleImageUpload($fileKey);
+    if ($res['status'] === 'none') {
+        return null;
+    }
+    return $res['status'] === 'ok' ? $res['path'] : false;
+}
+
+/** Normalize stored image path (including legacy '../uploads/...') and reject traversal */
+function normalizeUploadPath(?string $storedPath): ?string {
+    if ($storedPath === null || trim($storedPath) === '') {
+        return null;
+    }
+    $clean = str_replace('\\', '/', trim($storedPath));
+    $clean = preg_replace('#^(?:\.\./)+#', '', $clean);
+    $clean = ltrim((string)$clean, '/');
+    if (strpos($clean, 'uploads/') !== 0 || strpos($clean, '..') !== false) {
+        return null;
+    }
+    $filename = substr($clean, strlen('uploads/'));
+    if ($filename === '' || strpos($filename, '/') !== false) {
+        return null;
+    }
+    return 'uploads/' . $filename;
+}
+
+/** Build a safe browser-accessible relative URL for a stored upload */
+function uploadAssetUrl(?string $storedPath, string $prefix = ''): ?string {
+    $norm = normalizeUploadPath($storedPath);
+    if ($norm === null) {
+        return null;
+    }
+    return $prefix . $norm;
+}
+
+/** Safely delete a stored upload file only if its realpath is strictly inside PROJECT_ROOT/uploads */
+function deleteStoredUpload(?string $storedPath): void {
+    $norm = normalizeUploadPath($storedPath);
+    if ($norm === null) {
+        return;
+    }
+    $uploadsRoot = realpath(PROJECT_ROOT . '/uploads');
+    $targetReal = realpath(PROJECT_ROOT . '/' . $norm);
+    if ($uploadsRoot === false || $targetReal === false) {
+        return;
+    }
+    $rootPrefix = rtrim($uploadsRoot, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+    if (strpos($targetReal, $rootPrefix) === 0 && is_file($targetReal)) {
+        unlink($targetReal);
+    }
+}
+
+// ============================================================
+// EMAIL FUNCTIONS (PHPMailer + SMTP, with Test/Log Transport)
+// ============================================================
+
+function sanitizeEmailHeader(string $value): string {
+    return trim(str_replace(["\r", "\n", "\0"], '', $value));
+}
+
+function emailTemplate(string $title, string $intro, string $bodyHtml, string $buttonText = '', string $buttonUrl = ''): string {
+    $safeTitle = e($title);
+    $safeIntro = e($intro);
     $button = '';
-    if ($buttonText && $buttonUrl) {
+    if ($buttonText !== '' && $buttonUrl !== '') {
         $button = "<p style='text-align:center;margin:30px 0;'>
-            <a href='" . e($buttonUrl) . "' style='background:#0d6efd;color:#ffffff;text-decoration:none;padding:12px 28px;border-radius:6px;font-weight:bold;display:inline-block;'>$buttonText</a>
+            <a href='" . e($buttonUrl) . "' style='background:#0d6efd;color:#ffffff;text-decoration:none;padding:12px 28px;border-radius:6px;font-weight:bold;display:inline-block;'>" . e($buttonText) . "</a>
         </p>";
     }
     return "
@@ -208,8 +760,8 @@ function emailTemplate($title, $intro, $bodyHtml, $buttonText = '', $buttonUrl =
             </tr>
             <tr>
               <td style='padding:30px;'>
-                <h3 style='color:#1a1a2e;margin:0 0 6px;'>$title</h3>
-                <p style='color:#666;font-size:13px;margin:0 0 20px;'>$intro</p>
+                <h3 style='color:#1a1a2e;margin:0 0 6px;'>$safeTitle</h3>
+                <p style='color:#666;font-size:13px;margin:0 0 20px;'>$safeIntro</p>
                 <div style='background:#f8f9fa;border-left:4px solid #0d6efd;padding:16px 20px;border-radius:4px;font-size:14px;line-height:1.7;color:#333;'>
                   $bodyHtml
                 </div>
@@ -227,100 +779,146 @@ function emailTemplate($title, $intro, $bodyHtml, $buttonText = '', $buttonUrl =
     </html>";
 }
 
+/** Resolve SMTP encryption mode (supports SWSC_MAIL_ENCRYPTION and legacy SWSC_MAIL_SMTP_SECURE) */
+function getMailEncryption(): string {
+    $enc = getenv('SWSC_MAIL_ENCRYPTION');
+    if ($enc !== false && trim($enc) !== '') {
+        return strtolower(trim($enc));
+    }
+    return strtolower((string)getAppConfig('MAIL_SMTP_SECURE', 'tls'));
+}
+
 /**
  * Core email sender using PHPMailer + SMTP.
- * Falls back to PHP mail() if PHPMailer is unavailable or SMTP fails.
- * Every failure is written to logs/mail_errors.log for diagnosis.
+ * Supports SWSC_MAIL_MODE=log (for automated testing without external SMTP)
+ * and SWSC_MAIL_MODE=fail (for testing error handling).
  */
-function sendEmail($to, $subject, $body) {
-    require_once __DIR__ . '/../mailer/PHPMailer.php';
-    require_once __DIR__ . '/../mailer/SMTP.php';
-    require_once __DIR__ . '/../mailer/Exception.php';
+function sendEmail(string $to, string $subject, string $body): bool {
+    $safeSubject = sanitizeEmailHeader($subject);
+    $recipients = array_values(array_filter(
+        array_map('trim', explode(',', $to)),
+        fn(string $addr): bool => (bool)filter_var($addr, FILTER_VALIDATE_EMAIL)
+    ));
+
+    if (count($recipients) === 0) {
+        logMailFailure($to, $safeSubject, 'No valid recipient addresses.');
+        return false;
+    }
+
+    $plainText = trim(preg_replace('/\s+/', ' ', html_entity_decode(strip_tags($body), ENT_QUOTES, 'UTF-8')) ?? '');
+    $mailMode = strtolower((string)getAppConfig('MAIL_MODE', 'smtp'));
+
+    if ($mailMode === 'log') {
+        $dir = PROJECT_ROOT . '/logs';
+        if (!is_dir($dir)) {
+            mkdir($dir, 0775, true);
+        }
+        $entry = [
+            'timestamp' => date('c'),
+            'to'        => $recipients,
+            'subject'   => $safeSubject,
+            'html'      => $body,
+            'text'      => $plainText,
+        ];
+        file_put_contents($dir . '/test_emails.jsonl', json_encode($entry) . PHP_EOL, FILE_APPEND | LOCK_EX);
+        return true;
+    }
+
+    if ($mailMode === 'fail') {
+        logMailFailure(implode(', ', $recipients), $safeSubject, 'Simulated SMTP delivery failure (SWSC_MAIL_MODE=fail).');
+        return false;
+    }
+
+    $mailHost = (string)getAppConfig('MAIL_HOST', '');
+    $mailPort = (int)getAppConfig('MAIL_PORT', 587);
+    $mailAuth = filter_var(getAppConfig('MAIL_SMTP_AUTH', true), FILTER_VALIDATE_BOOLEAN);
+    $mailUser = (string)getAppConfig('MAIL_USERNAME', '');
+    $mailPass = (string)getAppConfig('MAIL_PASSWORD', '');
+    $mailSecure = getMailEncryption();
+    $mailFrom = (string)getAppConfig('MAIL_FROM', $mailUser);
+    $mailFromName = (string)getAppConfig('MAIL_FROM_NAME', 'SWSC Complaint Portal');
+
+    if ($mailHost === '' || ($mailAuth && ($mailUser === '' || $mailPass === ''))) {
+        logMailFailure(implode(', ', $recipients), $safeSubject, 'SMTP is not configured (missing host, username, or password).');
+        return false;
+    }
+
+    require_once PROJECT_ROOT . '/mailer/PHPMailer.php';
+    require_once PROJECT_ROOT . '/mailer/SMTP.php';
+    require_once PROJECT_ROOT . '/mailer/Exception.php';
 
     $mail = new \PHPMailer\PHPMailer\PHPMailer(true);
     try {
         $mail->isSMTP();
-        $mail->Host       = MAIL_HOST;
-        $mail->SMTPAuth   = MAIL_SMTP_AUTH;
-        $mail->Username   = MAIL_USERNAME;
-        $mail->Password   = MAIL_PASSWORD;
-        $mail->SMTPSecure = MAIL_SMTP_SECURE;
-        $mail->Port       = MAIL_PORT;
+        $mail->Host       = $mailHost;
+        $mail->SMTPAuth   = $mailAuth;
+        $mail->Username   = $mailUser;
+        $mail->Password   = $mailPass;
+        $mail->SMTPSecure = $mailSecure;
+        $mail->Port       = $mailPort;
+        $mail->Timeout    = 10;
 
-        $mail->setFrom(MAIL_FROM, MAIL_FROM_NAME);
-
-        $recipients = array_map('trim', explode(',', $to));
+        $mail->setFrom($mailFrom, $mailFromName);
         foreach ($recipients as $r) {
-            if (filter_var($r, FILTER_VALIDATE_EMAIL)) {
-                $mail->addAddress($r);
-            }
-        }
-        if (count($mail->getToAddresses()) === 0) {
-            logMailFailure($to, $subject, 'No valid recipient addresses.');
-            return false;
+            $mail->addAddress($r);
         }
 
         $mail->isHTML(true);
         $mail->CharSet = 'UTF-8';
-        $mail->Subject = $subject;
+        $mail->Subject = $safeSubject;
         $mail->Body    = $body;
-        $mail->AltBody = preg_replace('/<[^>]+>/', '', $body);
+        $mail->AltBody = $plainText;
 
         if (!$mail->send()) {
-            logMailFailure($to, $subject, $mail->ErrorInfo ?: 'send() returned false');
+            logMailFailure(implode(', ', $recipients), $safeSubject, $mail->ErrorInfo ?: 'send() returned false');
             return false;
         }
         return true;
     } catch (\PHPMailer\PHPMailer\Exception $e) {
         $err = $mail->ErrorInfo ?: $e->getMessage();
-        logMailFailure($to, $subject, $err);
-
-        // SMTP unavailable -> fall back to PHP mail() (requires local sendmail config)
-        $headers = "MIME-Version: 1.0" . "\r\n";
-        $headers .= "Content-type:text/html;charset=UTF-8" . "\r\n";
-        $headers .= "From: " . MAIL_FROM_NAME . " <" . MAIL_FROM . ">" . "\r\n";
-        $sent = @mail($to, $subject, $body, $headers);
-        if (!$sent) {
-            logMailFailure($to, $subject, 'PHP mail() fallback also failed (no sendmail configured).');
-            return false;
-        }
-        return true;
+        logMailFailure(implode(', ', $recipients), $safeSubject, $err);
+        return false;
     }
 }
 
-/** Append a failed-send line to logs/mail_errors.log */
-function logMailFailure($to, $subject, $error) {
-    $dir = __DIR__ . '/../logs';
+/** Append a failed-send line to logs/mail_errors.log (never storing secrets) */
+function logMailFailure(string $to, string $subject, string $error): void {
+    $dir = PROJECT_ROOT . '/logs';
     if (!is_dir($dir)) {
-        @mkdir($dir, 0775, true);
+        mkdir($dir, 0775, true);
     }
-    $line = '[' . date('Y-m-d H:i:s') . "] To: $to | Subject: $subject | Error: $error" . PHP_EOL;
-    @file_put_contents($dir . '/mail_errors.log', $line, FILE_APPEND);
+    $safeTo = sanitizeSecretFromLog($to);
+    $safeSubject = sanitizeSecretFromLog($subject);
+    $safeError = sanitizeSecretFromLog($error);
+    $line = '[' . date('Y-m-d H:i:s') . "] To: $safeTo | Subject: $safeSubject | Error: $safeError" . PHP_EOL;
+    file_put_contents($dir . '/mail_errors.log', $line, FILE_APPEND | LOCK_EX);
 }
 
-/** Return the most recent mail error log lines (for the admin test page) */
-function lastMailErrors($lines = 20) {
-    $file = __DIR__ . '/../logs/mail_errors.log';
+/** Return the most recent mail error log lines (for the admin email test page) */
+function lastMailErrors(int $lines = 20): array {
+    $file = PROJECT_ROOT . '/logs/mail_errors.log';
     if (!is_file($file)) {
         return [];
     }
-    $content = file_get_contents($file);
-    $arr = array_filter(array_map('trim', explode(PHP_EOL, $content)));
+    $content = (string)file_get_contents($file);
+    $arr = array_values(array_filter(array_map('trim', explode(PHP_EOL, $content))));
     return array_slice($arr, -$lines);
 }
 
-/** Send welcome email after account registration */
-function sendWelcomeEmail($email, $fullName) {
-    $subject = "Welcome to SWSC Complaint Portal";
+function getBaseUrl(): string {
+    return rtrim((string)getAppConfig('BASE_URL', 'http://localhost/swsc_cmp'), '/');
+}
+
+function sendWelcomeEmail(string $email, string $fullName): bool {
+    $subject = 'Welcome to SWSC Complaint Portal';
     $bodyHtml = "<p>Dear <strong>" . e($fullName) . "</strong>,</p>
         <p>Your account has been created successfully on the SWSC Complaint Portal.</p>
         <p>You can now login and submit complaints about classroom, Wi-Fi, faculty, examination or any other college-related issues. Every complaint receives a <strong>Tracking ID</strong> so you can follow its progress.</p>";
-    $body = emailTemplate('Welcome to SWSC Complaint Portal', 'Thanks for registering.', $bodyHtml, 'Login to Your Account', BASE_URL . '/login.php');
+    $body = emailTemplate('Welcome to SWSC Complaint Portal', 'Thanks for registering.', $bodyHtml, 'Login to Your Account', getBaseUrl() . '/login.php');
     return sendEmail($email, $subject, $body);
 }
 
-/** Send the submitter a confirmation email with their Tracking ID */
-function notifyUserNewComplaint($email, $fullName, $trackingId, $title, $priority, $category) {
+function notifyUserNewComplaint(string $email, string $fullName, string $trackingId, string $title, string $priority, string $category): bool {
     $subject = "Complaint Received - $trackingId";
     $bodyHtml = "<p>Dear <strong>" . e($fullName) . "</strong>,</p>
         <p>Your complaint has been submitted successfully. Please keep your <strong>Tracking ID</strong> safe &mdash; you will need it to check the status.</p>
@@ -331,50 +929,47 @@ function notifyUserNewComplaint($email, $fullName, $trackingId, $title, $priorit
             <tr><td style='padding:4px 12px 4px 0;color:#666;'>Priority</td><td style='padding:4px 0;'>" . e($priority) . "</td></tr>
             <tr><td style='padding:4px 12px 4px 0;color:#666;'>Status</td><td style='padding:4px 0;'>Pending</td></tr>
         </table>";
-    $body = emailTemplate('Complaint Received', 'Your complaint is now in the queue.', $bodyHtml, 'Track My Complaint', BASE_URL . '/track.php');
+    $body = emailTemplate('Complaint Received', 'Your complaint is now in the queue.', $bodyHtml, 'Track My Complaint', getBaseUrl() . '/track.php');
     return sendEmail($email, $subject, $body);
 }
 
-/** Notify the submitter when their complaint is edited/updated */
-function notifyUserComplaintUpdated($email, $fullName, $trackingId, $title) {
+function notifyUserComplaintUpdated(string $email, string $fullName, string $trackingId, string $title): bool {
     $subject = "Complaint Updated - $trackingId";
+    $pendingPill = "<span style='display:inline-block;padding:2px 8px;border-radius:4px;background:#ffc107;color:#212529;font-weight:bold;font-size:12px;'>Pending</span>";
     $bodyHtml = "<p>Dear <strong>" . e($fullName) . "</strong>,</p>
-        <p>Your complaint <strong>" . e($trackingId) . "</strong> &mdash; \"" . e($title) . "\" has been updated by you.</p>
-        <p>The changes are saved and the complaint remains " . getStatusBadge('Pending') . " until an admin reviews it.</p>
+        <p>Your complaint <strong>" . e($trackingId) . "</strong> &mdash; &ldquo;" . e($title) . "&rdquo; has been updated by you.</p>
+        <p>The changes are saved and the complaint remains $pendingPill until an admin reviews it.</p>
         <p>You can view the latest details anytime using your Tracking ID.</p>";
-    $body = emailTemplate('Complaint Updated', 'Your complaint details have been changed.', $bodyHtml, 'Track My Complaint', BASE_URL . '/track.php');
+    $body = emailTemplate('Complaint Updated', 'Your complaint details have been changed.', $bodyHtml, 'Track My Complaint', getBaseUrl() . '/track.php');
     return sendEmail($email, $subject, $body);
 }
 
-/** Notify the admin team when a new complaint is submitted */
-function notifyAdminNewComplaint($trackingId, $title, $priority) {
+function notifyAdminNewComplaint(string $trackingId, string $title, string $priority): bool {
     $subject = "New Complaint Submitted - $trackingId";
     $bodyHtml = "<p>A new complaint has been submitted by a user.</p>
         <p><strong>Tracking ID:</strong> " . e($trackingId) . "<br>
         <strong>Title:</strong> " . e($title) . "<br>
         <strong>Priority:</strong> " . e($priority) . "</p>
         <p>Please login to the admin panel to review it.</p>";
-    $body = emailTemplate('New Complaint Received', 'Action may be required.', $bodyHtml, 'Go to Admin Dashboard', BASE_URL . '/admin/dashboard.php');
-    return sendEmail(ADMIN_EMAILS, $subject, $body);
+    $body = emailTemplate('New Complaint Received', 'Action may be required.', $bodyHtml, 'Go to Admin Dashboard', getBaseUrl() . '/admin/dashboard.php');
+    return sendEmail((string)getAppConfig('ADMIN_EMAILS', ''), $subject, $body);
 }
 
-/** Notify the user when an admin updates their complaint status */
-function notifyUserStatusChange($email, $fullName, $trackingId, $title, $status, $remarks = '') {
+function notifyUserStatusChange(string $email, string $fullName, string $trackingId, string $title, string $status, string $remarks = ''): bool {
     $subject = "Complaint Status Updated - $trackingId";
     $bodyHtml = "<p>Dear <strong>" . e($fullName) . "</strong>,</p>
         <p>The status of your complaint <strong>" . e($trackingId) . "</strong> has been updated.</p>
         <p><strong>Complaint:</strong> " . e($title) . "<br>
         <strong>New Status:</strong> <span style='color:#0d6efd;font-weight:bold;'>" . e($status) . "</span></p>" .
-        ($remarks ? "<p><strong>Admin Remarks:</strong> " . nl2br(e($remarks)) . "</p>" : "") .
+        ($remarks !== '' ? "<p><strong>Admin Remarks:</strong> " . nl2br(e($remarks)) . "</p>" : '') .
         "<p>You can track the live progress any time using your Tracking ID.</p>";
-    $body = emailTemplate('Complaint Status Updated', 'Progress update on your complaint.', $bodyHtml, 'Track My Complaint', BASE_URL . '/track.php');
+    $body = emailTemplate('Complaint Status Updated', 'Progress update on your complaint.', $bodyHtml, 'Track My Complaint', getBaseUrl() . '/track.php');
     return sendEmail($email, $subject, $body);
 }
 
-/** Send password reset link */
-function notifyPasswordReset($email, $fullName, $token) {
-    $resetLink = BASE_URL . "/reset_password.php?token=$token";
-    $subject = "Password Reset - SWSC Complaint Portal";
+function notifyPasswordReset(string $email, string $fullName, string $token): bool {
+    $resetLink = getBaseUrl() . '/reset_password.php?token=' . urlencode($token);
+    $subject = 'Password Reset - SWSC Complaint Portal';
     $bodyHtml = "<p>Dear <strong>" . e($fullName) . "</strong>,</p>
         <p>We received a request to reset your password. Click the button below to choose a new password.</p>
         <p>This link is valid for <strong>1 hour</strong>. If you did not request this, you can safely ignore this email.</p>";

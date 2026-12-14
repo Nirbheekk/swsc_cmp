@@ -1,98 +1,136 @@
 <?php
-include '../includes/db.php';
+require_once __DIR__ . '/../includes/db.php';
 checkRole('teacher');
-$pageTitle = "Teacher Complaint";
+$pageTitle = 'Submit Complaint (Teacher)';
 
-if ($_SERVER['REQUEST_METHOD'] == 'POST') {
+$error = null;
+$createdTrackingId = $_SESSION['flash_tracking_id'] ?? null;
+$mailNote = $_SESSION['flash_mail_note'] ?? null;
+unset($_SESSION['flash_tracking_id'], $_SESSION['flash_mail_note']);
+
+$formValues = [
+    'category_id'  => (int)($_POST['category_id'] ?? 0),
+    'title'        => trim((string)($_POST['title'] ?? '')),
+    'description'  => trim((string)($_POST['description'] ?? '')),
+    'priority'     => (string)($_POST['priority'] ?? 'Medium'),
+    'is_anonymous' => isset($_POST['is_anonymous']) ? 1 : 0,
+];
+
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     csrfCheck();
-    $cat = (int)($_POST['category_id'] ?? 0);
-    $title = trim($_POST['title'] ?? '');
-    $desc = trim($_POST['description'] ?? '');
-    $priority = $_POST['priority'] ?? 'Medium';
-    $anonymous = isset($_POST['is_anonymous']) ? 1 : 0;
-    $tracking = generateTrackingId($conn);
-    $uid = $_SESSION['user_id'];
+    $cat = $formValues['category_id'];
+    $title = $formValues['title'];
+    $desc = $formValues['description'];
+    $priority = in_array($formValues['priority'], ['Low', 'Medium', 'High'], true) ? $formValues['priority'] : 'Medium';
+    $anonymous = $formValues['is_anonymous'];
+    $uid = (int)$_SESSION['user_id'];
 
-    if (!in_array($priority, ['Low', 'Medium', 'High'])) $priority = 'Medium';
-
-    $imgPath = saveUploadedImage('image', '../uploads');
-    if ($imgPath === false) {
-        $error = "Invalid file. Upload a JPEG, PNG, GIF or WebP image up to 2MB.";
+    if (!validateCategoryExists($conn, $cat)) {
+        $error = 'Please select a valid category.';
+    } elseif ($title === '' || mb_strlen($title) > 200) {
+        $error = 'Title is required and must be 200 characters or fewer.';
+    } elseif ($desc === '' || mb_strlen($desc) > 5000) {
+        $error = 'Description is required and must be 5000 characters or fewer.';
     } else {
-        $stmt = $conn->prepare("INSERT INTO complaints (tracking_id, user_id, category_id, title, description, image_path, priority, is_anonymous) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
-        $stmt->bind_param('siissssi', $tracking, $uid, $cat, $title, $desc, $imgPath, $priority, $anonymous);
-
-        if ($stmt->execute()) {
-            $success = "Complaint submitted! Tracking ID: <strong>" . e($tracking) . "</strong>";
-
-            $mailOk = true;
-            if (!$anonymous) {
-                $catName = '';
-                $catRes = $conn->query("SELECT category_name FROM categories WHERE category_id=$cat");
-                if ($catRes && $catRes->num_rows) $catName = $catRes->fetch_assoc()['category_name'];
-                $mailOk = notifyUserNewComplaint($_SESSION['email'], $_SESSION['full_name'], $tracking, $title, $priority, $catName);
-            }
-
-            if (!notifyAdminNewComplaint($tracking, $title, $priority)) {
-                $mailOk = false;
-            }
-            if (!$mailOk) {
-                $mailNote = "Your complaint was saved, but the notification email could not be sent. Check the mail settings in <code>includes/mail_config.php</code>.";
-            }
+        $upload = handleImageUpload('image');
+        if ($upload['status'] === 'error') {
+            $error = $upload['error'];
         } else {
-            $error = "Error: " . $conn->error;
+            $imgPath = $upload['path'];
+            try {
+                $created = createComplaintRecord($conn, $uid, $cat, $title, $desc, $imgPath, $priority, $anonymous);
+                $tracking = $created['tracking_id'];
+
+                $mailOk = true;
+                if (!$anonymous && !empty($_SESSION['email'])) {
+                    $catStmt = $conn->prepare('SELECT category_name FROM categories WHERE category_id = ? LIMIT 1');
+                    $catStmt->bind_param('i', $cat);
+                    $catStmt->execute();
+                    $catRow = $catStmt->get_result()->fetch_assoc();
+                    $catName = (string)($catRow['category_name'] ?? '');
+                    $mailOk = notifyUserNewComplaint((string)$_SESSION['email'], (string)$_SESSION['full_name'], $tracking, $title, $priority, $catName);
+                }
+
+                if (!notifyAdminNewComplaint($tracking, $title, $priority)) {
+                    $mailOk = false;
+                }
+
+                $_SESSION['flash_tracking_id'] = $tracking;
+                if (!$mailOk) {
+                    $_SESSION['flash_mail_note'] = 'Your complaint was saved, but the email notification could not be sent right now.';
+                }
+                safeRedirect('complaint.php');
+            } catch (\Throwable $e) {
+                if ($imgPath !== null) {
+                    deleteStoredUpload($imgPath);
+                }
+                logAppError('TEACHER_CREATE_COMPLAINT', $e->getMessage());
+                $error = 'Unable to submit your complaint right now. Please try again.';
+            }
         }
     }
 }
 
-$cats = $conn->query("SELECT * FROM categories");
+$cats = $conn->query('SELECT category_id, category_name FROM categories ORDER BY category_name ASC');
+include __DIR__ . '/../includes/header.php';
 ?>
-<?php include '../includes/header.php'; ?>
 
 <h3><i class="bi bi-plus-circle"></i> Submit Complaint (Teacher)</h3>
 
-<?php if(isset($success)): ?><div class="alert alert-success"><?php echo $success; ?></div><?php endif; ?>
-<?php if(isset($mailNote)): ?><div class="alert alert-warning"><i class="bi bi-envelope-exclamation"></i> <?php echo $mailNote; ?></div><?php endif; ?>
-<?php if(isset($error)): ?><div class="alert alert-danger"><?php echo $error; ?></div><?php endif; ?>
+<?php if ($createdTrackingId !== null): ?>
+  <div class="alert alert-success" role="alert" data-testid="complaint-success">
+    Complaint submitted! Tracking ID: <strong data-testid="created-tracking-id"><?php echo e($createdTrackingId); ?></strong>
+  </div>
+<?php endif; ?>
+<?php if ($mailNote !== null): ?>
+  <div class="alert alert-warning" role="alert"><i class="bi bi-envelope-exclamation"></i> <?php echo e($mailNote); ?></div>
+<?php endif; ?>
+<?php if ($error !== null): ?>
+  <div class="alert alert-danger" role="alert" data-testid="complaint-error"><?php echo e($error); ?></div>
+<?php endif; ?>
 
 <div class="card p-4 mt-3">
-  <form method="POST" enctype="multipart/form-data">
+  <form method="POST" enctype="multipart/form-data" novalidate>
     <?php echo csrfField(); ?>
     <div class="mb-3">
-      <label>Category</label>
-      <select name="category_id" class="form-select" required>
-        <?php while($c = $cats->fetch_assoc()): ?>
-          <option value="<?php echo $c['category_id']; ?>"><?php echo e($c['category_name']); ?></option>
+      <label for="tch-category" class="form-label">Category</label>
+      <select id="tch-category" name="category_id" class="form-select" required>
+        <?php while ($c = $cats->fetch_assoc()): ?>
+          <option value="<?php echo (int)$c['category_id']; ?>" <?php echo ($formValues['category_id'] === (int)$c['category_id']) ? 'selected' : ''; ?>>
+            <?php echo e($c['category_name']); ?>
+          </option>
         <?php endwhile; ?>
       </select>
     </div>
     <div class="mb-3">
-      <label>Title</label>
-      <input type="text" name="title" class="form-control" required>
+      <label for="tch-title" class="form-label">Title</label>
+      <input id="tch-title" type="text" name="title" class="form-control" required maxlength="200" value="<?php echo e($formValues['title']); ?>">
     </div>
     <div class="mb-3">
-      <label>Description</label>
-      <textarea name="description" class="form-control" rows="4" required></textarea>
+      <label for="tch-description" class="form-label">Description</label>
+      <textarea id="tch-description" name="description" class="form-control" rows="4" required maxlength="5000"><?php echo e($formValues['description']); ?></textarea>
     </div>
     <div class="mb-3">
-      <label>Priority</label>
-      <select name="priority" class="form-select">
-        <option value="Low">Low</option>
-        <option value="Medium" selected>Medium</option>
-        <option value="High">High</option>
+      <label for="tch-priority" class="form-label">Priority</label>
+      <select id="tch-priority" name="priority" class="form-select">
+        <option value="Low" <?php echo ($formValues['priority'] === 'Low') ? 'selected' : ''; ?>>Low</option>
+        <option value="Medium" <?php echo ($formValues['priority'] === 'Medium') ? 'selected' : ''; ?>>Medium</option>
+        <option value="High" <?php echo ($formValues['priority'] === 'High') ? 'selected' : ''; ?>>High</option>
       </select>
     </div>
     <div class="mb-3">
-      <label>Upload Image</label>
-      <input type="file" name="image" class="form-control" accept="image/*">
+      <label for="tch-image" class="form-label">Upload Image (Optional, JPEG/PNG/GIF/WebP up to 2 MB)</label>
+      <input id="tch-image" type="file" name="image" class="form-control" accept="image/jpeg,image/png,image/gif,image/webp">
     </div>
     <div class="mb-3 form-check">
-      <input type="checkbox" name="is_anonymous" class="form-check-input" id="anon">
+      <input type="checkbox" name="is_anonymous" class="form-check-input" id="anon" <?php echo $formValues['is_anonymous'] ? 'checked' : ''; ?>>
       <label class="form-check-label" for="anon">Submit Anonymously <small class="text-muted">(no confirmation email will be sent)</small></label>
     </div>
-    <button type="submit" class="btn btn-success">Submit</button>
-    <a href="dashboard.php" class="btn btn-secondary">Cancel</a>
+    <div class="d-flex flex-wrap gap-2">
+      <button type="submit" class="btn btn-success" data-testid="complaint-submit">Submit</button>
+      <a href="dashboard.php" class="btn btn-secondary">Cancel</a>
+    </div>
   </form>
 </div>
 
-<?php include '../includes/footer.php'; ?>
+<?php include __DIR__ . '/../includes/footer.php'; ?>

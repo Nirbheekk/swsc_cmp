@@ -1,6 +1,10 @@
 <?php
-session_start();
-session_destroy();
-header("Location: login.php");
-exit();
-?>
+require_once __DIR__ . '/includes/db.php';
+
+if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+    safeRedirect('index.php');
+}
+
+csrfCheck();
+destroyUserSession();
+safeRedirect('login.php');

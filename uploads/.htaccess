@@ -1,4 +1,24 @@
-# Block script execution inside the uploads folder
-<FilesMatch "\.(php|php\d|phtml|pl|py|cgi|sh|asp|jsp)$">
+# Harden uploads directory: disable directory listing & script execution
+Options -Indexes
+
+<IfModule mod_php.c>
+    php_flag engine off
+</IfModule>
+<IfModule mod_php8.c>
+    php_flag engine off
+</IfModule>
+
+# Deny everything except safe raster image extensions
+Require all denied
+<FilesMatch "\.(?i:jpe?g|png|gif|webp)$">
+    Require all granted
+</FilesMatch>
+
+# Explicitly block double-extension executable patterns (e.g. shell.php.jpg)
+<FilesMatch "(?i)\.(php\d?|phtml|phar|pl|py|cgi|sh|asp|aspx|jsp|html?|svg)\.">
     Require all denied
 </FilesMatch>
+
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+</IfModule>

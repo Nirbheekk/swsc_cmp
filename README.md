@@ -1,121 +1,201 @@
 # SWSC Complaint Management Portal
 
-A web-based complaint management system for **Southwestern State College, Kathmandu**. Students and teachers can register complaints, upload evidence, track status via a Tracking ID, and get email notifications at every step. Admins review, filter, update status, and export reports.
-
-Built with **PHP 8**, **MySQL (MariaDB)**, and **Bootstrap 5**. Email is sent via **PHPMailer** over Gmail SMTP.
+A web-based complaint management portal for **Southwestern State College, Kathmandu**. Students and teachers can submit complaints with image evidence, choose anonymous submission, track progress by Tracking ID, and receive automated email updates. Administrators review, filter, update statuses with audit history, and export sanitized CSV reports.
 
 ---
 
-## Features
+## 1. Technology Stack
 
-- Role-based accounts: **Admin**, **Student**, **Teacher**
-- Submit complaints with category, priority, image attachment, and anonymous option
-- Auto-generated **Tracking ID** (e.g. `CMP-001`) to track complaints without logging in
-- Edit/delete complaints while status is still `Pending`
-- Admin dashboard with stats and filters (status / priority / role) + **CSV export**
-- Email notifications:
-  - Welcome email on registration
-  - Complaint received (with Tracking ID) on submission
-  - Admin alerted when a new complaint arrives
-  - Status change updates (Pending / Under Review / In Progress / Resolved / Rejected)
-  - Complaint edited confirmation
-  - Password reset link
-- Security: bcrypt password hashing (auto-upgrades old MD5), prepared statements, CSRF protection, XSS output escaping, validated image uploads, protected includes/uploads folders
+- **Backend**: PHP 8 (strictly typed helpers, MySQLi prepared statements)
+- **Database**: MySQL / MariaDB (InnoDB, `utf8mb4`)
+- **Frontend**: HTML5, CSS3, Bootstrap 5.3, Bootstrap Icons 1.10
+- **Email**: PHPMailer 6.9 (SMTP with TLS/SSL + test log transport)
+- **Web Server**: Apache (XAMPP) with hardened `.htaccess` rules
+- **Automated QA**: Playwright Test (TypeScript)
 
 ---
 
-## Requirements
+## 2. Requirements
 
-- XAMPP (or any Apache + PHP 8 + MySQL stack)
-- A Gmail account with an **App Password** for sending emails
+- XAMPP (Apache 2.4+, PHP 8.0+, MariaDB 10.4+ / MySQL 8+)
+- PHP extensions: `mysqli`, `fileinfo`, `gd` (for `getimagesize`), `openssl`
+- Node.js 18+ and npm (for Playwright automated tests)
+- An SMTP account (e.g., Gmail with 2-Step Verification and an App Password) for production email delivery
 
 ---
 
-## Setup
+## 3. Installation Instructions
 
-1. **Copy the project** into `C:\xampp\htdocs\swsc_cmp` (or your web root).
-
+1. **Clone or copy** the repository into your Apache web root (e.g. `C:\xampp\htdocs\swsc_cmp`).
 2. **Start Apache and MySQL** from the XAMPP Control Panel.
-
-3. **Create the database**:
-   - Open phpMyAdmin: <http://localhost/phpmyadmin>
-   - Import `database.sql` (creates `swsc_cmp_db` plus seed data).
-
-4. **Set your email credentials** in `includes/mail_config.php`:
-   - `MAIL_USERNAME` and `MAIL_FROM` → your Gmail address
-   - `MAIL_PASSWORD` → your 16-character Gmail App Password
-     (Google Account → Security → 2-Step Verification → App passwords)
-   - `ADMIN_EMAILS` → the address where new-complaint notifications go
-   - `BASE_URL` → change to your live domain when deploying
-
-5. **Open the portal**: <http://localhost/swsc_cmp>
-
-> **No emails? Don't guess — check:**
-> 1. Open the portal as **Admin → Admin Dashboard → Email Settings** and hit **Send Test Email**. It shows the SMTP result immediately.
-> 2. Failed sends are logged in `logs/mail_errors.log` with the real reason (e.g. `SMTP Error: Could not authenticate.`).
-> 3. Likely cause: `MAIL_PASSWORD` is empty in `includes/mail_config.php`, or the complaint was submitted **anonymously** (anonymous complaints intentionally send no emails).
+3. **Ensure Apache `.htaccess` support is enabled** (`AllowOverride All` on the document root in `httpd.conf`).
+4. **Verify uploads and logs permissions**: ensure `uploads/` and `logs/` are writable by the PHP/Apache process.
+5. **Open the application**: <http://localhost/swsc_cmp>
 
 ---
 
-## Default Admin Account
+## 4. Database Setup
 
-| Role  | Email                          | Password   |
-|-------|--------------------------------|------------|
-| Admin | `admin@swsc.edu.np`            | `admin123` |
+### Fresh Installation
 
-> **Change this password after first login.** Students and teachers register themselves through the portal.
+1. Open phpMyAdmin (<http://localhost/phpmyadmin>) or the MySQL CLI.
+2. Import [`database.sql`](database.sql):
+   ```powershell
+   & "C:\xampp\mysql\bin\mysql.exe" -u root < database.sql
+   ```
+   This creates `swsc_cmp_db`, tables (`users`, `categories`, `complaints`, `complaint_status_history`, `login_attempts`), indexes, foreign keys, and idempotent seed records.
 
----
+### Upgrading an Existing Database (Migrations)
 
-## User Guide
+Do **not** drop your existing database. Back it up first, then apply the forward-only, idempotent migrations in order:
 
-### Student / Teacher
-1. Register (or login).
-2. Click **New Complaint** → fill category, title, description, priority, optional image, optional anonymous.
-3. Note your **Tracking ID** (also emailed to you).
-4. Manage complaints in **My Complaints** (edit/delete while Pending, view details anytime).
-5. Or track any complaint publicly at **Track Complaint** using its Tracking ID.
+```powershell
+# 1. Backup existing database
+& "C:\xampp\mysql\bin\mysqldump.exe" -u root swsc_cmp_db --result-file=swsc_cmp_backup.sql
 
-### Admin
-1. Login with the admin account.
-2. **Admin Dashboard** → overview stats and recent complaints.
-3. **Manage All Complaints** → filter by status / priority / role.
-4. Open a complaint → **View** to change status and add resolution remarks *(submitter is emailed automatically)*.
-5. **Export CSV** to download the filtered list as a report.
-
----
-
-## Important: One-Time Password Migration
-
-Existing accounts created with the old system use MD5 hashes. They keep working — on their next successful login the password is **automatically upgraded to a secure bcrypt hash**. No data is lost.
-
----
-
-## Project Structure
-
-```
-swsc_cmp/
-├── index.php              # Landing page
-├── login.php / register.php / logout.php
-├── forgot_password.php / reset_password.php
-├── track.php              # Public tracking by ID
-├── complaint_detail.php   # Logged-in user complaint details
-├── edit_complaint.php / delete_complaint.php
-├── admin/                 # Admin dashboard, list, view, CSV export
-├── student/               # Student dashboard, submit, list
-├── teacher/               # Teacher dashboard, submit, list
-├── includes/              # db.php (core), header/footer, mail_config.php
-├── mailer/                # PHPMailer library
-├── uploads/               # Evidence images (script execution blocked)
-├── css/style.css
-└── database.sql           # Schema + seed data
+# 2. Apply migrations in order
+Get-Content migrations\001_audit_hardening.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db
+Get-Content migrations\002_enforce_tracking_token_not_null.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db
 ```
 
+### Restore from Backup
+
+```powershell
+Get-Content swsc_cmp_backup.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db
+```
+
+The migrations preserve all existing user, category, and complaint rows, add `tracking_token` (`NOT NULL UNIQUE`), `updated_at`, `complaint_status_history`, and `login_attempts`, normalize legacy `../uploads/` paths, backfill missing tokens, and archive stale `resolved_at` values into history before clearing non-resolved timestamps.
+
 ---
 
-## Tech Notes
+## 5. Environment Configuration
 
-- **Email**: PHPMailer 6.9 with Gmail SMTP (`smtp.gmail.com:587`, TLS).
-- **Passwords**: `password_hash()` (bcrypt); legacy MD5 auto-migration.
-- **DB access**: PDO-style `mysqli` prepared statements throughout.
-- **Uploads**: only JPEG/PNG/GIF/WebP up to 2 MB; stored with random names under `uploads/`.
+All database, mail, timezone, and session settings can be configured via environment variables (recommended for production) without editing tracked files:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `SWSC_DB_HOST` | `localhost` | MySQL hostname |
+| `SWSC_DB_USER` | `root` | MySQL username |
+| `SWSC_DB_PASS` | *(empty)* | MySQL password |
+| `SWSC_DB_NAME` | `swsc_cmp_db` | Database name |
+| `SWSC_TIMEZONE` | `Asia/Kathmandu` | PHP timezone |
+| `SWSC_SESSION_TIMEOUT` | `1800` | Idle session timeout in seconds |
+| `SWSC_BASE_URL` | `http://localhost/swsc_cmp` | Public base URL used in email links |
+| `SWSC_MAIL_MODE` | `smtp` | `smtp` (production), `log` (test capture), `fail` (simulate failure) |
+| `SWSC_MAIL_HOST` | `smtp.gmail.com` | SMTP server host |
+| `SWSC_MAIL_PORT` | `587` | SMTP port (`587` TLS / `465` SSL) |
+| `SWSC_MAIL_SMTP_AUTH` | `true` | Enable SMTP authentication |
+| `SWSC_MAIL_USERNAME` | — | SMTP login username |
+| `SWSC_MAIL_PASSWORD` | — | SMTP password / Gmail App Password |
+| `SWSC_MAIL_ENCRYPTION` | `tls` | `tls` or `ssl` (also supports legacy `SWSC_MAIL_SMTP_SECURE`) |
+| `SWSC_MAIL_FROM` | — | Sender address |
+| `SWSC_MAIL_FROM_NAME` | `SWSC Complaint Portal` | Sender display name |
+| `SWSC_ADMIN_EMAILS` | `admin@swsc.edu.np` | Comma-separated admin alert recipients |
+
+---
+
+## 6. Email Configuration
+
+1. For production, set the `SWSC_MAIL_*` environment variables in your server/VirtualHost configuration.
+2. For local XAMPP development, copy `includes/mail_config.example.php` to `includes/mail_config.php` and fill in your SMTP details.
+3. `includes/mail_config.php` is git-ignored and blocked from direct HTTP access by `includes/.htaccess`.
+4. Verify delivery via **Admin Dashboard → Email Settings → Send Test Email**. Failures are recorded in `logs/mail_errors.log` with secrets redacted.
+
+> **Security Note**: Never commit `includes/mail_config.php` or real SMTP passwords to version control. Rotate any credentials previously stored in local backups or archives.
+
+---
+
+## 7. Default Admin Setup
+
+| Role | Email | Initial Password |
+|---|---|---|
+| Admin | `admin@swsc.edu.np` | `admin123` |
+
+> **Immediately change the default admin password** after first login in any non-local environment. Legacy MD5 accounts are transparently migrated to bcrypt on next login.
+
+---
+
+## 8. Security Highlights & Recommendations
+
+- **Authentication**: `password_hash()` / `password_verify()` (bcrypt), legacy MD5 auto-upgrade, 8+ char alphanumeric password policy, DB-backed login rate limiting (`login_attempts`), SHA-256 hashed password reset tokens with 1-hour expiry, session ID regeneration on login/registration, `HttpOnly` + `SameSite=Lax` + conditional `Secure` cookies, idle session expiration.
+- **Authorization**: Server-side `checkRole()` on every protected page, strict ownership checks (`user_id = ?`) on view/edit/delete, `student`/`teacher` self-registration whitelist.
+- **CSRF**: Mandatory POST-only CSRF token validation (`csrfCheck()`) on login, registration, logout, complaint creation/editing/deletion, admin status updates, password reset, email test, and CSV export.
+- **XSS & SQLi**: `htmlspecialchars(..., ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')` across all HTML contexts; MySQLi prepared statements for all dynamic queries.
+- **File Uploads**: `UPLOAD_ERR_*` handling, 2 MB limit, double-extension executable pattern rejection, `finfo` MIME verification, `getimagesize()` validation, randomized filenames, `uploads/.htaccess` script execution block, and atomic rollback on DB failure.
+- **CSV Export**: Formula injection neutralization (prefixes leading `=`, `+`, `-`, `@`, `\t`, `\r` with `'`).
+- **Headers & Access Control**: `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, HSTS on HTTPS, and `.htaccess` denial on `includes/`, `logs/`, `migrations/`, `.git/`, `database.sql`, and test files.
+
+---
+
+## 9. Upload Configuration
+
+- Allowed formats: JPEG (`.jpg`, `.jpeg`), PNG (`.png`), GIF (`.gif`), WebP (`.webp`).
+- Maximum file size: **2 MB** (ensure `upload_max_filesize` and `post_max_size` in `php.ini` are at least `2M` / `8M`).
+- Files are stored in `uploads/` with randomized filenames and canonical DB paths (`uploads/<filename>`).
+
+---
+
+## 10. Running PHP Validation
+
+Run syntax validation across all application PHP files:
+
+```powershell
+Get-ChildItem -Recurse -Filter "*.php" | Where-Object { $_.FullName -notmatch '\\mailer\\|\\node_modules\\' } | ForEach-Object { & "C:\xampp\php\php.exe" -l $_.FullName }
+```
+
+---
+
+## 11. Playwright Installation & Automated Tests
+
+The automated test suite runs against a dedicated **`swsc_cmp_test_db`** database and a local PHP test server (`SWSC_MAIL_MODE=log`), so it never modifies real production data or sends external emails.
+
+### Install Dependencies
+
+```powershell
+npm.cmd install
+.\node_modules\.bin\playwright.cmd install chromium
+```
+
+### Run Tests
+
+```powershell
+npm.cmd test
+```
+
+Optional environment overrides:
+- `BASE_URL` (default: `http://127.0.0.1:8089`)
+- `APACHE_BASE_URL` (default: `http://localhost/swsc_cmp`, used for `.htaccess` direct-access checks)
+- `SWSC_DB_NAME` (default: `swsc_cmp_test_db`)
+- `PHP_BIN` (default: `C:\xampp\php\php.exe`)
+
+### View HTML Test Report
+
+```powershell
+npm.cmd run test:report
+```
+
+---
+
+## 12. Production Deployment Instructions
+
+See [`docs/DEPLOYMENT_CHECKLIST.md`](docs/DEPLOYMENT_CHECKLIST.md) for the complete pre-deployment and post-deployment checklist (HTTPS/HSTS, credential rotation, `php.ini` hardening, database privileges, backups, and monitoring).
+
+---
+
+## 13. Audit & Technical Documentation
+
+- [`docs/PROJECT_ARCHITECTURE.md`](docs/PROJECT_ARCHITECTURE.md) — Entry points, workflows, and shared dependency map
+- [`docs/SECURITY_AUDIT.md`](docs/SECURITY_AUDIT.md) — Security findings, mitigations, and verification
+- [`docs/BUG_FIX_REPORT.md`](docs/BUG_FIX_REPORT.md) — Discovered bugs, root causes, and applied fixes
+- [`docs/DATABASE_AUDIT.md`](docs/DATABASE_AUDIT.md) — Schema review, migrations, and query optimizations
+- [`docs/PLAYWRIGHT_TEST_REPORT.md`](docs/PLAYWRIGHT_TEST_REPORT.md) — Automated test execution report and screenshots
+- [`docs/DEPLOYMENT_CHECKLIST.md`](docs/DEPLOYMENT_CHECKLIST.md) — Production go-live checklist
+
+---
+
+## 14. Troubleshooting
+
+- **Emails not delivered**: Check **Admin → Email Settings** and review `logs/mail_errors.log`. Verify `SWSC_MAIL_PASSWORD` / `MAIL_PASSWORD` is a valid 16-character Gmail App Password and port `587` (TLS) is open outbound. Anonymous complaints intentionally skip submitter emails.
+- **Password reset link says expired immediately**: Ensure `SWSC_TIMEZONE` matches your database timezone. Both `forgot_password.php` and `reset_password.php` now use MySQL `NOW()` consistently to eliminate timezone skew.
+- **Image upload rejected**: Ensure the file is a real JPEG/PNG/GIF/WebP under 2 MB without double extensions (e.g., `file.php.png`).
+- **403 Invalid Security Token**: Reload the form page so a fresh CSRF token is generated and ensure browser cookies are enabled.

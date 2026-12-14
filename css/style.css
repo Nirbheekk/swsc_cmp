@@ -1,57 +1,101 @@
-body { background-color: #f8f9fa; }
+html, body {
+    background-color: #f8f9fa;
+    overflow-x: hidden;
+}
 
-/* Hero section with college background */
+/* Hero section with layered gradient branding (no broken external/missing image dependency) */
 .hero-bg {
-    background: linear-gradient(rgba(13, 110, 253, 0.85), rgba(10, 58, 100, 0.9)), 
-                url('../images/college-bg.jpg');
-    background-size: cover;
-    background-position: center;
-    color: white;
-    padding: 100px 0;
+    background:
+        radial-gradient(circle at 20% 20%, rgba(255, 255, 255, 0.12), transparent 45%),
+        radial-gradient(circle at 80% 80%, rgba(13, 202, 240, 0.18), transparent 50%),
+        linear-gradient(135deg, #0d6efd 0%, #0a3a64 100%);
+    color: #ffffff;
+    padding: 80px 0;
 }
 .hero-bg h1, .hero-bg h4, .hero-bg p {
-    text-shadow: 2px 2px 10px rgba(0,0,0,0.6);
+    text-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
 }
 
-/* Dashboard header with college image */
+/* Dashboard header with role-specific gradient branding */
 .dashboard-header {
-    background: linear-gradient(rgba(13, 110, 253, 0.9), rgba(10, 58, 100, 0.95)), 
-                url('../images/college-bg.jpg');
-    background-size: cover;
-    background-position: center;
-    color: white;
-    padding: 30px;
+    background:
+        radial-gradient(circle at 90% 20%, rgba(255, 255, 255, 0.14), transparent 45%),
+        linear-gradient(135deg, #0d6efd 0%, #0a3a64 100%);
+    color: #ffffff;
+    padding: 28px;
     border-radius: 10px;
     margin-bottom: 20px;
 }
 .dashboard-header.teacher {
-    background: linear-gradient(rgba(25, 135, 84, 0.9), rgba(20, 108, 67, 0.95)), 
-                url('../images/college-bg.jpg');
-    background-size: cover;
-    background-position: center;
+    background:
+        radial-gradient(circle at 90% 20%, rgba(255, 255, 255, 0.14), transparent 45%),
+        linear-gradient(135deg, #198754 0%, #146c43 100%);
 }
 .dashboard-header.admin {
-    background: linear-gradient(rgba(33, 37, 41, 0.9), rgba(0, 0, 0, 0.95)), 
-                url('../images/college-bg.jpg');
-    background-size: cover;
-    background-position: center;
+    background:
+        radial-gradient(circle at 90% 20%, rgba(255, 255, 255, 0.12), transparent 45%),
+        linear-gradient(135deg, #212529 0%, #0b0d10 100%);
 }
 
-.card { border: none; box-shadow: 0 2px 10px rgba(0,0,0,0.08); }
-.stat-card { border-left: 4px solid #0d6efd; }
-.stat-card.success { border-left-color: #198754; }
-.stat-card.warning { border-left-color: #ffc107; }
-.stat-card.danger { border-left-color: #dc3545; }
-.complaint-img { max-width: 300px; border-radius: 8px; }
-.tracking-box { background: #e9ecef; padding: 20px; border-radius: 10px; }
+.card {
+    border: none;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+}
+.stat-card {
+    border-left: 4px solid #0d6efd;
+}
+.stat-card.success {
+    border-left-color: #198754;
+}
+.stat-card.warning {
+    border-left-color: #ffc107;
+}
+.stat-card.danger {
+    border-left-color: #dc3545;
+}
+.complaint-img {
+    max-width: 100%;
+    max-height: 360px;
+    object-fit: contain;
+    border-radius: 8px;
+}
+.tracking-box {
+    background: #f1f3f5;
+    padding: 20px;
+    border-radius: 10px;
+    border: 1px solid #dee2e6;
+}
 
-/* Login/Register background */
+/* Login/Register/Tracking background */
 .auth-bg {
-    background: linear-gradient(rgba(0,0,0,0.5), rgba(0,0,0,0.5)), 
-                url('../images/college-bg.jpg');
-    background-size: cover;
-    background-position: center;
+    background:
+        radial-gradient(circle at 15% 25%, rgba(13, 110, 253, 0.28), transparent 45%),
+        radial-gradient(circle at 85% 75%, rgba(25, 135, 84, 0.22), transparent 50%),
+        linear-gradient(135deg, #102a43 0%, #1f3b5c 55%, #0a2540 100%);
     min-height: 100vh;
     display: flex;
     align-items: center;
+    padding: 24px 0;
+}
+
+.table td, .table th {
+    vertical-align: middle;
+}
+.table th {
+    white-space: nowrap;
+}
+.table-responsive > .table {
+    min-width: 760px;
+}
+.table td {
+    overflow-wrap: break-word;
+}
+
+@media (max-width: 576px) {
+    .hero-bg {
+        padding: 48px 0;
+    }
+    .dashboard-header {
+        padding: 20px;
+    }
 }

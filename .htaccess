@@ -1,0 +1,17 @@
+# Disable directory listing across the application
+Options -Indexes
+
+# Block direct HTTP access to hidden files/directories (including .git, .env, .gitignore)
+<FilesMatch "^\.">
+    Require all denied
+</FilesMatch>
+RedirectMatch 403 (?i)(^|/)\.(git|env|htaccess)
+
+# Block direct access to SQL files, logs, docs, tests, configs, and metadata
+<FilesMatch "\.(sql|log|md|json|lock|ts|map|yml|yaml|bak|swp|example\.php)$">
+    Require all denied
+</FilesMatch>
+
+# Block direct access to internal directories
+RedirectMatch 403 (?i)^/swsc_cmp/(migrations|logs|docs|tests|node_modules|playwright-report|test-results)(/|$)
+RedirectMatch 403 (?i)^/(migrations|logs|docs|tests|node_modules|playwright-report|test-results)(/|$)

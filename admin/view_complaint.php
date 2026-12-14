@@ -1,123 +1,222 @@
 <?php
-include '../includes/db.php';
+require_once __DIR__ . '/../includes/db.php';
 checkRole('admin');
-$pageTitle = "View Complaint";
+$pageTitle = 'View Complaint';
 
 $id = (int)($_GET['id'] ?? 0);
+if ($id <= 0) {
+    safeRedirect('complaints.php');
+}
 
-if ($_SERVER['REQUEST_METHOD'] == 'POST') {
+$fetchComplaint = function (mysqli $conn, int $complaintId): ?array {
+    $stmt = $conn->prepare(
+        'SELECT c.*, u.full_name, u.email, u.phone, u.role, cat.category_name
+         FROM complaints c
+         LEFT JOIN users u ON c.user_id = u.user_id
+         LEFT JOIN categories cat ON c.category_id = cat.category_id
+         WHERE c.complaint_id = ?
+         LIMIT 1'
+    );
+    $stmt->bind_param('i', $complaintId);
+    $stmt->execute();
+    $res = $stmt->get_result();
+    return $res->num_rows === 1 ? $res->fetch_assoc() : null;
+};
+
+$comp = $fetchComplaint($conn, $id);
+if ($comp === null) {
+    safeRedirect('complaints.php');
+}
+
+$success = null;
+$mailWarn = null;
+$error = null;
+
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     csrfCheck();
-    $status = $_POST['status'] ?? 'Pending';
-    $remarks = trim($_POST['resolution_remarks'] ?? '');
+    $status = (string)($_POST['status'] ?? '');
+    $remarks = trim((string)($_POST['resolution_remarks'] ?? ''));
     $validStatuses = ['Pending', 'Under Review', 'In Progress', 'Resolved', 'Rejected'];
-    if (!in_array($status, $validStatuses)) $status = 'Pending';
 
-    if ($status == 'Resolved') {
-        $update = $conn->prepare("UPDATE complaints SET status = ?, resolution_remarks = ?, resolved_at = NOW() WHERE complaint_id = ?");
-        $update->bind_param('ssi', $status, $remarks, $id);
+    if (!in_array($status, $validStatuses, true)) {
+        $error = 'Invalid status selected.';
+    } elseif (mb_strlen($remarks) > 5000) {
+        $error = 'Resolution remarks must be 5000 characters or fewer.';
     } else {
-        $update = $conn->prepare("UPDATE complaints SET status = ?, resolution_remarks = ? WHERE complaint_id = ?");
-        $update->bind_param('ssi', $status, $remarks, $id);
-    }
-    $update->execute();
+        $oldStatus = (string)$comp['status'];
+        $adminId = (int)$_SESSION['user_id'];
 
-    $compSql = "SELECT c.*, u.email, u.full_name FROM complaints c 
-                LEFT JOIN users u ON c.user_id = u.user_id 
-                WHERE c.complaint_id=$id";
-    $compData = $conn->query($compSql)->fetch_assoc();
+        $conn->begin_transaction();
+        try {
+            if ($status === 'Resolved') {
+                $update = $conn->prepare(
+                    'UPDATE complaints SET status = ?, resolution_remarks = ?, resolved_at = NOW() WHERE complaint_id = ?'
+                );
+            } else {
+                // Explicitly clear resolved_at when transitioning away from Resolved (history preserves prior resolution)
+                $update = $conn->prepare(
+                    'UPDATE complaints SET status = ?, resolution_remarks = ?, resolved_at = NULL WHERE complaint_id = ?'
+                );
+            }
+            $update->bind_param('ssi', $status, $remarks, $id);
+            $update->execute();
 
-    $mailOk = true;
-    if (!$compData['is_anonymous'] && !empty($compData['email'])) {
-        $mailOk = notifyUserStatusChange($compData['email'], $compData['full_name'], $compData['tracking_id'], $compData['title'], $status, $remarks);
-    }
+            $hist = $conn->prepare(
+                'INSERT INTO complaint_status_history (complaint_id, old_status, new_status, changed_by, remarks) VALUES (?, ?, ?, ?, ?)'
+            );
+            $hist->bind_param('issis', $id, $oldStatus, $status, $adminId, $remarks);
+            $hist->execute();
 
-    $success = "Complaint updated successfully!";
-    if (!$mailOk) {
-        $mailWarn = "Status updated, but the email notification could <strong>not</strong> be sent to " . e($compData['email']) . ". Check <code>logs/mail_errors.log</code> or use the <a href='mail_test.php'>Email Settings page</a>.";
+            $conn->commit();
+
+            // Reload fresh state after update
+            $comp = $fetchComplaint($conn, $id) ?? $comp;
+
+            $mailOk = true;
+            if ((int)$comp['is_anonymous'] !== 1 && !empty($comp['email'])) {
+                $mailOk = notifyUserStatusChange(
+                    (string)$comp['email'],
+                    (string)($comp['full_name'] ?? 'User'),
+                    (string)$comp['tracking_id'],
+                    (string)$comp['title'],
+                    $status,
+                    $remarks
+                );
+            }
+
+            $success = 'Complaint updated successfully!';
+            if (!$mailOk) {
+                $mailWarn = 'Status updated, but the email notification could not be sent to ' . (string)$comp['email'] . '. Check logs/mail_errors.log or open Email Settings.';
+            }
+        } catch (\Throwable $e) {
+            $conn->rollback();
+            logAppError('ADMIN_UPDATE_STATUS', $e->getMessage());
+            $error = 'Unable to update complaint status right now. Please try again.';
+        }
     }
 }
 
-$sql = "SELECT c.*, u.full_name, u.email, u.phone, u.role, cat.category_name FROM complaints c 
-        LEFT JOIN users u ON c.user_id = u.user_id 
-        LEFT JOIN categories cat ON c.category_id = cat.category_id 
-        WHERE c.complaint_id=$id";
-$result = $conn->query($sql);
-if ($result->num_rows != 1) {
-    header("Location: complaints.php");
-    exit();
-}
-$comp = $result->fetch_assoc();
+$histStmt = $conn->prepare(
+    'SELECT h.old_status, h.new_status, h.remarks, h.changed_at, u.full_name AS actor_name
+     FROM complaint_status_history h
+     LEFT JOIN users u ON h.changed_by = u.user_id
+     WHERE h.complaint_id = ?
+     ORDER BY h.changed_at DESC, h.history_id DESC'
+);
+$histStmt->bind_param('i', $id);
+$histStmt->execute();
+$historyRows = $histStmt->get_result()->fetch_all(MYSQLI_ASSOC);
+
+$imgUrl = uploadAssetUrl($comp['image_path'] ?? null, '../');
+
+include __DIR__ . '/../includes/header.php';
 ?>
-<?php include '../includes/header.php'; ?>
 
 <h3><i class="bi bi-eye"></i> Complaint Details</h3>
 
-<?php if(isset($success)): ?><div class="alert alert-success"><?php echo $success; ?></div><?php endif; ?>
-<?php if(isset($mailWarn)): ?><div class="alert alert-warning"><i class="bi bi-envelope-exclamation"></i> <?php echo $mailWarn; ?></div><?php endif; ?>
-<?php if(isset($comp['is_anonymous']) && $comp['is_anonymous']): ?>
-  <div class="alert alert-info"><i class="bi bi-incognito"></i> This complaint was submitted <strong>anonymously</strong>, so no status email is sent to the submitter.</div>
+<?php if ($success !== null): ?><div class="alert alert-success" role="alert" data-testid="admin-update-success"><?php echo e($success); ?></div><?php endif; ?>
+<?php if ($error !== null): ?><div class="alert alert-danger" role="alert" data-testid="admin-update-error"><?php echo e($error); ?></div><?php endif; ?>
+<?php if ($mailWarn !== null): ?>
+  <div class="alert alert-warning" role="alert" data-testid="admin-mail-warning">
+    <i class="bi bi-envelope-exclamation"></i> <?php echo e($mailWarn); ?> <a href="mail_test.php" class="alert-link">Email Settings</a>
+  </div>
+<?php endif; ?>
+<?php if ((int)$comp['is_anonymous'] === 1): ?>
+  <div class="alert alert-info" role="alert"><i class="bi bi-incognito"></i> This complaint was submitted <strong>anonymously</strong>, so no status email is sent to the submitter.</div>
 <?php endif; ?>
 
 <div class="card p-4">
-  <div class="row">
+  <div class="row g-4">
     <div class="col-md-8">
       <h5><?php echo e($comp['title']); ?></h5>
-      <p><strong>Tracking ID:</strong> <?php echo e($comp['tracking_id']); ?></p>
-      <p><strong>Category:</strong> <?php echo e($comp['category_name']); ?></p>
-      <p><strong>Priority:</strong> <?php echo getPriorityBadge($comp['priority']); ?></p>
-      <p><strong>Status:</strong> <?php echo getStatusBadge($comp['status']); ?></p>
-      <p><strong>Submitted By:</strong> 
-        <?php 
-        if($comp['is_anonymous']) {
-            echo '<span class="badge bg-dark">Anonymous User</span>';
-        } else {
-            echo e($comp['full_name']) . ' <span class="badge bg-secondary">' . ucfirst(e($comp['role'])) . '</span><br>
-            <small>Email: ' . e($comp['email']) . ' | Phone: ' . e($comp['phone']) . '</small>';
-        }
-        ?>
+      <p><strong>Tracking ID:</strong> <span data-testid="admin-tracking-id"><?php echo e($comp['tracking_id']); ?></span></p>
+      <p><strong>Category:</strong> <?php echo e($comp['category_name'] ?? 'Uncategorized'); ?></p>
+      <p><strong>Priority:</strong> <?php echo getPriorityBadge((string)$comp['priority']); ?></p>
+      <p><strong>Status:</strong> <span data-testid="admin-current-status"><?php echo getStatusBadge((string)$comp['status']); ?></span></p>
+      <p><strong>Submitted By:</strong>
+        <?php if ((int)$comp['is_anonymous'] === 1): ?>
+          <span class="badge bg-dark">Anonymous User</span>
+        <?php else: ?>
+          <?php echo e($comp['full_name'] ?? 'Unknown'); ?> <span class="badge bg-secondary"><?php echo e(ucfirst((string)($comp['role'] ?? ''))); ?></span><br>
+          <small>Email: <?php echo e($comp['email'] ?? ''); ?> | Phone: <?php echo e($comp['phone'] ?? ''); ?></small>
+        <?php endif; ?>
       </p>
-      <p><strong>Date:</strong> <?php echo date('d M Y h:i A', strtotime($comp['created_at'])); ?></p>
+      <p><strong>Submitted:</strong> <?php echo e(date('d M Y, h:i A', strtotime((string)$comp['created_at']))); ?></p>
+      <?php if (!empty($comp['updated_at'])): ?>
+        <p><strong>Last Updated:</strong> <?php echo e(date('d M Y, h:i A', strtotime((string)$comp['updated_at']))); ?></p>
+      <?php endif; ?>
+      <p><strong>Resolved At:</strong>
+        <span data-testid="admin-resolved-at">
+          <?php echo !empty($comp['resolved_at']) ? e(date('d M Y, h:i A', strtotime((string)$comp['resolved_at']))) : '<span class="text-muted">Not resolved</span>'; ?>
+        </span>
+      </p>
       <hr>
-      <p><strong>Description:</strong></p>
+      <p class="mb-1"><strong>Description:</strong></p>
       <p><?php echo nl2br(e($comp['description'])); ?></p>
-      
-      <?php if($comp['resolution_remarks']): ?>
+
+      <?php if (!empty($comp['resolution_remarks'])): ?>
         <hr>
-        <p><strong>Resolution Remarks:</strong></p>
-        <p><?php echo nl2br(e($comp['resolution_remarks'])); ?></p>
+        <p class="mb-1"><strong>Resolution Remarks:</strong></p>
+        <p data-testid="admin-remarks-display"><?php echo nl2br(e($comp['resolution_remarks'])); ?></p>
       <?php endif; ?>
     </div>
     <div class="col-md-4">
-      <?php if($comp['image_path']): ?>
-        <p><strong>Attached Image:</strong></p>
-        <img src="<?php echo e($comp['image_path']); ?>" class="img-fluid rounded border">
+      <?php if ($imgUrl !== null): ?>
+        <p class="mb-2"><strong>Attached Image:</strong></p>
+        <img src="<?php echo e($imgUrl); ?>" alt="Complaint evidence attachment" class="img-fluid rounded border complaint-img" data-testid="admin-detail-image">
       <?php endif; ?>
     </div>
   </div>
-  
+
   <hr>
   <h5>Update Status</h5>
   <form method="POST">
     <?php echo csrfField(); ?>
-    <div class="row">
-      <div class="col-md-4">
-        <label>Status</label>
-        <select name="status" class="form-select">
-          <option value="Pending" <?php echo $comp['status']=='Pending'?'selected':''; ?>>Pending</option>
-          <option value="Under Review" <?php echo $comp['status']=='Under Review'?'selected':''; ?>>Under Review</option>
-          <option value="In Progress" <?php echo $comp['status']=='In Progress'?'selected':''; ?>>In Progress</option>
-          <option value="Resolved" <?php echo $comp['status']=='Resolved'?'selected':''; ?>>Resolved</option>
-          <option value="Rejected" <?php echo $comp['status']=='Rejected'?'selected':''; ?>>Rejected</option>
+    <div class="row g-3">
+      <div class="col-12 col-md-4">
+        <label for="admin-status-select" class="form-label">Status</label>
+        <select id="admin-status-select" name="status" class="form-select" data-testid="status-select">
+          <?php foreach (['Pending', 'Under Review', 'In Progress', 'Resolved', 'Rejected'] as $st): ?>
+            <option value="<?php echo e($st); ?>" <?php echo ($comp['status'] === $st) ? 'selected' : ''; ?>><?php echo e($st); ?></option>
+          <?php endforeach; ?>
         </select>
       </div>
-      <div class="col-md-8">
-        <label>Resolution Remarks</label>
-        <textarea name="resolution_remarks" class="form-control" rows="2"><?php echo e($comp['resolution_remarks']); ?></textarea>
+      <div class="col-12 col-md-8">
+        <label for="admin-remarks-input" class="form-label">Resolution Remarks</label>
+        <textarea id="admin-remarks-input" name="resolution_remarks" class="form-control" rows="2" maxlength="5000" data-testid="remarks-input"><?php echo e($comp['resolution_remarks'] ?? ''); ?></textarea>
       </div>
     </div>
-    <button type="submit" class="btn btn-primary mt-3"><i class="bi bi-check-circle"></i> Update Complaint</button>
-    <a href="complaints.php" class="btn btn-secondary mt-3">Back</a>
+    <div class="mt-3 d-flex flex-wrap gap-2">
+      <button type="submit" class="btn btn-primary" data-testid="status-submit"><i class="bi bi-check-circle"></i> Update Complaint</button>
+      <a href="complaints.php" class="btn btn-secondary">Back</a>
+    </div>
   </form>
+
+  <?php if (count($historyRows) > 0): ?>
+    <hr>
+    <h6><i class="bi bi-clock-history"></i> Status History</h6>
+    <ul class="list-group list-group-flush" data-testid="status-history">
+      <?php foreach ($historyRows as $h): ?>
+        <li class="list-group-item px-0">
+          <div class="d-flex flex-wrap justify-content-between align-items-center gap-1">
+            <div>
+              <?php if (!empty($h['old_status'])): ?>
+                <?php echo getStatusBadge((string)$h['old_status']); ?> &rarr;
+              <?php endif; ?>
+              <?php echo getStatusBadge((string)$h['new_status']); ?>
+              <?php if (!empty($h['actor_name'])): ?>
+                <small class="text-muted ms-1">by <?php echo e($h['actor_name']); ?></small>
+              <?php endif; ?>
+            </div>
+            <small class="text-muted"><?php echo e(date('d M Y, h:i A', strtotime((string)$h['changed_at']))); ?></small>
+          </div>
+          <?php if (!empty($h['remarks'])): ?>
+            <div class="small text-muted mt-1"><?php echo e($h['remarks']); ?></div>
+          <?php endif; ?>
+        </li>
+      <?php endforeach; ?>
+    </ul>
+  <?php endif; ?>
 </div>
 
-<?php include '../includes/footer.php'; ?>
+<?php include __DIR__ . '/../includes/footer.php'; ?>

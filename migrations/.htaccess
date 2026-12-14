@@ -1,0 +1,2 @@
+# Deny direct web access to database migrations
+Require all denied

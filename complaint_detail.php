@@ -1,105 +1,133 @@
 <?php
-include 'includes/db.php';
+require_once __DIR__ . '/includes/db.php';
 
-if (!isset($_SESSION['user_id'])) {
-    header("Location: login.php");
-    exit();
+if (!isset($_SESSION['user_id']) || !isset($_SESSION['role']) || !isValidRole((string)$_SESSION['role'])) {
+    safeRedirect('login.php');
 }
 
-$uid = $_SESSION['user_id'];
-$role = $_SESSION['role'];
+$uid = (int)$_SESSION['user_id'];
+$role = (string)$_SESSION['role'];
 $id = (int)($_GET['id'] ?? 0);
 
-$stmt = $conn->prepare("SELECT c.*, cat.category_name, u.full_name FROM complaints c
-                        LEFT JOIN categories cat ON c.category_id = cat.category_id
-                        LEFT JOIN users u ON c.user_id = u.user_id
-                        WHERE c.complaint_id = ? AND c.user_id = ?");
+if ($role === 'admin') {
+    safeRedirect($id > 0 ? 'admin/view_complaint.php?id=' . $id : 'admin/complaints.php');
+}
+
+$stmt = $conn->prepare(
+    'SELECT c.*, cat.category_name
+     FROM complaints c
+     LEFT JOIN categories cat ON c.category_id = cat.category_id
+     WHERE c.complaint_id = ? AND c.user_id = ?
+     LIMIT 1'
+);
 $stmt->bind_param('ii', $id, $uid);
 $stmt->execute();
 $result = $stmt->get_result();
 
-if ($result->num_rows != 1) {
-    $_SESSION['error'] = "Complaint not found or you don't have permission!";
-    header("Location: " . ($role == 'student' ? "student/view.php" : "teacher/view.php"));
-    exit();
+if ($result->num_rows !== 1) {
+    $_SESSION['error'] = "Complaint not found or you don't have permission to view it.";
+    safeRedirect($role === 'student' ? 'student/view.php' : 'teacher/view.php');
 }
 
 $comp = $result->fetch_assoc();
-$pageTitle = "Complaint " . $comp['tracking_id'];
+
+$histStmt = $conn->prepare(
+    'SELECT h.old_status, h.new_status, h.remarks, h.changed_at
+     FROM complaint_status_history h
+     WHERE h.complaint_id = ?
+     ORDER BY h.changed_at DESC, h.history_id DESC'
+);
+$histStmt->bind_param('i', $id);
+$histStmt->execute();
+$historyRows = $histStmt->get_result()->fetch_all(MYSQLI_ASSOC);
+
+$imgUrl = uploadAssetUrl($comp['image_path'] ?? null, '');
+$assetPrefix = '';
+$pageTitle = 'Complaint ' . (string)$comp['tracking_id'];
+include __DIR__ . '/includes/header.php';
 ?>
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title><?php echo e($pageTitle); ?> - SWSC Complaint Portal</title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css">
-    <link rel="stylesheet" href="css/style.css">
-</head>
-<body class="bg-light">
-<nav class="navbar navbar-expand-lg navbar-dark bg-primary">
-  <div class="container">
-    <a class="navbar-brand" href="<?php echo $_SESSION['role']; ?>/dashboard.php">
-      <i class="bi bi-shield-check"></i> SWSC Complaint Portal
-    </a>
-    <div class="navbar-nav ms-auto">
-      <a class="nav-link" href="<?php echo $_SESSION['role']; ?>/view.php"><i class="bi bi-list"></i> My Complaints</a>
-      <a class="nav-link" href="logout.php">Logout (<?php echo e($_SESSION['full_name']); ?>)</a>
-    </div>
-  </div>
-</nav>
 
-<div class="container py-4">
-  <h3><i class="bi bi-eye"></i> Complaint Details</h3>
-  <a href="<?php echo $role; ?>/view.php" class="btn btn-secondary btn-sm mb-3"><i class="bi bi-arrow-left"></i> Back</a>
-
-  <div class="card p-4">
-    <div class="d-flex justify-content-between align-items-start">
-      <h5 class="mb-1"><?php echo e($comp['title']); ?></h5>
-      <?php echo getStatusBadge($comp['status']); ?>
-    </div>
-    <p class="text-muted small mb-0">Tracking ID: <strong><?php echo e($comp['tracking_id']); ?></strong></p>
-
-    <hr>
-    <div class="row">
-      <div class="col-md-8">
-        <p><strong>Category:</strong> <?php echo e($comp['category_name']); ?></p>
-        <p><strong>Priority:</strong> <?php echo getPriorityBadge($comp['priority']); ?></p>
-        <p><strong>Submitted:</strong> <?php echo date('d M Y h:i A', strtotime($comp['created_at'])); ?></p>
-        <?php if($comp['resolved_at']): ?>
-          <p><strong>Resolved:</strong> <?php echo date('d M Y h:i A', strtotime($comp['resolved_at'])); ?></p>
-        <?php endif; ?>
-        <hr>
-        <p><strong>Description:</strong></p>
-        <p><?php echo nl2br(e($comp['description'])); ?></p>
-      </div>
-      <div class="col-md-4">
-        <?php if($comp['image_path']): ?>
-          <p><strong>Attached Image:</strong></p>
-          <img src="<?php echo e($comp['image_path']); ?>" class="img-fluid rounded border">
-        <?php endif; ?>
-      </div>
-    </div>
-
-    <?php if($comp['resolution_remarks']): ?>
-      <hr>
-      <p><strong>Admin Remarks:</strong></p>
-      <div class="alert alert-light border">
-        <?php echo nl2br(e($comp['resolution_remarks'])); ?>
-      </div>
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+  <h3 class="mb-0"><i class="bi bi-eye"></i> Complaint Details</h3>
+  <div class="d-flex gap-2">
+    <a href="<?php echo e($role); ?>/view.php" class="btn btn-secondary btn-sm"><i class="bi bi-arrow-left"></i> Back to My Complaints</a>
+    <?php if ($comp['status'] === 'Pending'): ?>
+      <a href="edit_complaint.php?id=<?php echo (int)$comp['complaint_id']; ?>" class="btn btn-warning btn-sm"><i class="bi bi-pencil"></i> Edit</a>
     <?php endif; ?>
-
-    <p class="text-muted small mt-3 mb-0">
-      <i class="bi bi-info-circle"></i> Keep this Tracking ID to check status anytime at
-      <a href="track.php?tracking_id=<?php echo e($comp['tracking_id']); ?>">track.php</a>.
-    </p>
   </div>
 </div>
 
-<footer class="bg-light text-center py-3 mt-5 border-top">
-  <small class="text-muted">&copy; <?php echo date('Y'); ?> Southwestern State College, Kathmandu. All rights reserved.</small>
-</footer>
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-</body>
-</html>
+<div class="card p-4" data-testid="complaint-detail-card">
+  <div class="d-flex flex-wrap justify-content-between align-items-start gap-2">
+    <div>
+      <h5 class="mb-1" data-testid="detail-title"><?php echo e($comp['title']); ?></h5>
+      <p class="text-muted small mb-0">Tracking ID: <strong data-testid="detail-tracking-id"><?php echo e($comp['tracking_id']); ?></strong></p>
+    </div>
+    <div><?php echo getStatusBadge((string)$comp['status']); ?></div>
+  </div>
+
+  <hr>
+  <div class="row g-4">
+    <div class="col-md-8">
+      <p><strong>Category:</strong> <?php echo e($comp['category_name'] ?? 'Uncategorized'); ?></p>
+      <p><strong>Priority:</strong> <?php echo getPriorityBadge((string)$comp['priority']); ?></p>
+      <p><strong>Submission Type:</strong>
+        <?php echo ((int)$comp['is_anonymous'] === 1) ? '<span class="badge bg-dark">Anonymous</span>' : '<span class="badge bg-light text-dark border">Standard</span>'; ?>
+      </p>
+      <p><strong>Submitted:</strong> <?php echo e(date('d M Y, h:i A', strtotime((string)$comp['created_at']))); ?></p>
+      <?php if (!empty($comp['updated_at'])): ?>
+        <p><strong>Last Updated:</strong> <?php echo e(date('d M Y, h:i A', strtotime((string)$comp['updated_at']))); ?></p>
+      <?php endif; ?>
+      <?php if ($comp['status'] === 'Resolved' && !empty($comp['resolved_at'])): ?>
+        <p><strong>Resolved:</strong> <?php echo e(date('d M Y, h:i A', strtotime((string)$comp['resolved_at']))); ?></p>
+      <?php endif; ?>
+      <hr>
+      <p class="mb-1"><strong>Description:</strong></p>
+      <p data-testid="detail-description"><?php echo nl2br(e($comp['description'])); ?></p>
+    </div>
+    <div class="col-md-4">
+      <?php if ($imgUrl !== null): ?>
+        <p class="mb-2"><strong>Attached Image:</strong></p>
+        <img src="<?php echo e($imgUrl); ?>" alt="Complaint evidence attachment" class="img-fluid rounded border complaint-img" data-testid="detail-image">
+      <?php endif; ?>
+    </div>
+  </div>
+
+  <?php if (!empty($comp['resolution_remarks'])): ?>
+    <hr>
+    <p class="mb-2"><strong>Admin Remarks:</strong></p>
+    <div class="alert alert-light border mb-0" data-testid="detail-remarks">
+      <?php echo nl2br(e($comp['resolution_remarks'])); ?>
+    </div>
+  <?php endif; ?>
+
+  <?php if (count($historyRows) > 0): ?>
+    <hr>
+    <h6><i class="bi bi-clock-history"></i> Status History</h6>
+    <ul class="list-group list-group-flush">
+      <?php foreach ($historyRows as $h): ?>
+        <li class="list-group-item px-0">
+          <div class="d-flex flex-wrap justify-content-between align-items-center gap-1">
+            <div>
+              <?php if (!empty($h['old_status'])): ?>
+                <?php echo getStatusBadge((string)$h['old_status']); ?> &rarr;
+              <?php endif; ?>
+              <?php echo getStatusBadge((string)$h['new_status']); ?>
+            </div>
+            <small class="text-muted"><?php echo e(date('d M Y, h:i A', strtotime((string)$h['changed_at']))); ?></small>
+          </div>
+          <?php if (!empty($h['remarks'])): ?>
+            <div class="small text-muted mt-1"><?php echo e($h['remarks']); ?></div>
+          <?php endif; ?>
+        </li>
+      <?php endforeach; ?>
+    </ul>
+  <?php endif; ?>
+
+  <p class="text-muted small mt-3 mb-0">
+    <i class="bi bi-info-circle"></i> Keep this Tracking ID to check status anytime at
+    <a href="track.php?tracking_id=<?php echo e(urlencode((string)$comp['tracking_id'])); ?>">Track Complaint</a>.
+  </p>
+</div>
+
+<?php include __DIR__ . '/includes/footer.php'; ?>

@@ -1,31 +1,54 @@
 <?php
-include 'includes/db.php';
-$pageTitle = "Reset Password";
+require_once __DIR__ . '/includes/db.php';
+$pageTitle = 'Reset Password - SWSC Portal';
 
-$token = isset($_GET['token']) ? $_GET['token'] : '';
+$token = trim((string)($_GET['token'] ?? $_POST['token'] ?? ''));
+$user = null;
+$tokenValid = false;
+$success = null;
+$error = null;
 
-$stmt = $conn->prepare("SELECT user_id FROM users WHERE reset_token = ? AND reset_expires > NOW()");
-$stmt->bind_param('s', $token);
-$stmt->execute();
-$result = $stmt->get_result();
-
-if ($result->num_rows != 1) {
-    die("<div class='container mt-5'><div class='alert alert-danger'>Invalid or expired token. <a href='forgot_password.php'>Request new link</a></div></div>");
+if ($token !== '' && preg_match('/^[a-f0-9]{64}$/i', $token)) {
+    $tokenHash = hashResetToken($token);
+    $stmt = $conn->prepare('SELECT user_id, email FROM users WHERE reset_token = ? AND reset_expires > NOW() LIMIT 1');
+    $stmt->bind_param('s', $tokenHash);
+    $stmt->execute();
+    $result = $stmt->get_result();
+    if ($result->num_rows === 1) {
+        $user = $result->fetch_assoc();
+        $tokenValid = true;
+    }
 }
 
-$user = $result->fetch_assoc();
+if (!$tokenValid && ($_SERVER['REQUEST_METHOD'] ?? '') === 'GET') {
+    http_response_code(400);
+}
 
-if ($_SERVER['REQUEST_METHOD'] == 'POST') {
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     csrfCheck();
-    $password = $_POST['password'] ?? '';
-    if (strlen($password) >= 6) {
-        $hashed = hashPassword($password);
-        $update = $conn->prepare("UPDATE users SET password = ?, reset_token = NULL, reset_expires = NULL WHERE user_id = ?");
-        $update->bind_param('si', $hashed, $user['user_id']);
-        $update->execute();
-        $success = "Password reset successfully! <a href='login.php'>Login now</a>";
+    if (!$tokenValid || $user === null) {
+        http_response_code(400);
+        $error = 'Invalid or expired password reset link.';
     } else {
-        $error = "Password must be at least 6 characters.";
+        $password = (string)($_POST['password'] ?? '');
+        $confirm = (string)($_POST['password_confirm'] ?? $password);
+        $pwError = validatePasswordStrength($password);
+
+        if ($pwError !== null) {
+            $error = $pwError;
+        } elseif ($password !== $confirm) {
+            $error = 'Passwords do not match.';
+        } else {
+            $hashed = hashPassword($password);
+            $uid = (int)$user['user_id'];
+            $update = $conn->prepare('UPDATE users SET password = ?, reset_token = NULL, reset_expires = NULL WHERE user_id = ?');
+            $update->bind_param('si', $hashed, $uid);
+            $update->execute();
+
+            clearFailedLogins($conn, (string)$user['email'], getClientIp());
+            $success = 'Password reset successfully! You can now log in with your new password.';
+            $tokenValid = false;
+        }
     }
 }
 ?>
@@ -33,29 +56,54 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title><?php echo $pageTitle; ?></title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title><?php echo e($pageTitle); ?></title>
+    <link rel="icon" type="image/svg+xml" href="favicon.svg">
+    <link rel="alternate icon" href="favicon.ico">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css">
     <link rel="stylesheet" href="css/style.css">
 </head>
 <body class="auth-bg">
 <div class="container">
   <div class="row justify-content-center">
-    <div class="col-md-5">
+    <div class="col-12 col-sm-10 col-md-6 col-lg-5">
       <div class="card p-4 shadow">
-        <h4 class="text-center text-primary">Reset Password</h4>
-        <?php if(isset($success)): ?><div class="alert alert-success"><?php echo $success; ?></div><?php endif; ?>
-        <?php if(isset($error)): ?><div class="alert alert-danger"><?php echo $error; ?></div><?php endif; ?>
-        <form method="POST">
-          <?php echo csrfField(); ?>
-          <div class="mb-3">
-            <label>New Password</label>
-            <input type="password" name="password" class="form-control" required minlength="6">
+        <h4 class="text-center text-primary"><i class="bi bi-shield-lock"></i> Reset Password</h4>
+
+        <?php if ($success !== null): ?>
+          <div class="alert alert-success" role="alert" data-testid="reset-success">
+            <?php echo e($success); ?> <a href="login.php" class="alert-link">Login now</a>
           </div>
-          <button type="submit" class="btn btn-primary w-100">Reset Password</button>
-        </form>
+        <?php elseif (!$tokenValid): ?>
+          <div class="alert alert-danger" role="alert" data-testid="reset-invalid">
+            Invalid or expired password reset token. <a href="forgot_password.php" class="alert-link">Request a new reset link</a>.
+          </div>
+        <?php else: ?>
+          <?php if ($error !== null): ?>
+            <div class="alert alert-danger" role="alert" data-testid="reset-error"><?php echo e($error); ?></div>
+          <?php endif; ?>
+          <form method="POST" novalidate>
+            <?php echo csrfField(); ?>
+            <input type="hidden" name="token" value="<?php echo e($token); ?>">
+            <div class="mb-3">
+              <label for="reset-password" class="form-label">New Password</label>
+              <input id="reset-password" type="password" name="password" class="form-control" required minlength="8" autocomplete="new-password">
+              <small class="text-muted">Minimum 8 characters, including at least one letter and one number.</small>
+            </div>
+            <div class="mb-3">
+              <label for="reset-confirm" class="form-label">Confirm New Password</label>
+              <input id="reset-confirm" type="password" name="password_confirm" class="form-control" required minlength="8" autocomplete="new-password">
+            </div>
+            <button type="submit" class="btn btn-primary w-100" data-testid="reset-submit">Reset Password</button>
+          </form>
+        <?php endif; ?>
+
+        <p class="text-center mt-3 mb-0"><a href="login.php">Back to Login</a></p>
       </div>
     </div>
   </div>
 </div>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
 </body>
 </html>

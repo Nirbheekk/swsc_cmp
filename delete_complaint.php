@@ -1,59 +1,64 @@
 <?php
-include 'includes/db.php';
+require_once __DIR__ . '/includes/db.php';
 
-// Must be logged in
-if (!isset($_SESSION['user_id'])) {
-    header("Location: login.php");
-    exit();
+function redirectAfterDelete(string $role): void {
+    if ($role === 'student') {
+        safeRedirect('student/view.php');
+    } elseif ($role === 'teacher') {
+        safeRedirect('teacher/view.php');
+    } else {
+        safeRedirect('index.php');
+    }
 }
 
-$uid = $_SESSION['user_id'];
-$role = $_SESSION['role'];
+if (!isset($_SESSION['user_id']) || !isset($_SESSION['role']) || !in_array($_SESSION['role'], ['student', 'teacher'], true)) {
+    if (!isset($_SESSION['user_id'])) {
+        safeRedirect('login.php');
+    }
+    safeRedirect(dashboardPathForRole((string)$_SESSION['role']));
+}
 
-if ($_SERVER['REQUEST_METHOD'] != 'POST') {
-    header("Location: index.php");
-    exit();
+$uid = (int)$_SESSION['user_id'];
+$role = (string)$_SESSION['role'];
+
+if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+    redirectAfterDelete($role);
 }
 csrfCheck();
 
 $id = (int)($_POST['id'] ?? 0);
+if ($id <= 0) {
+    $_SESSION['error'] = 'Invalid complaint ID.';
+    redirectAfterDelete($role);
+}
 
-// Get the complaint (only the owner)
-$stmt = $conn->prepare("SELECT * FROM complaints WHERE complaint_id = ? AND user_id = ?");
+$stmt = $conn->prepare('SELECT complaint_id, status, image_path FROM complaints WHERE complaint_id = ? AND user_id = ? LIMIT 1');
 $stmt->bind_param('ii', $id, $uid);
 $stmt->execute();
 $result = $stmt->get_result();
 
-if ($result->num_rows != 1) {
-    $_SESSION['error'] = "Complaint not found or you don't have permission!";
-    redirectBack($role);
+if ($result->num_rows !== 1) {
+    $_SESSION['error'] = "Complaint not found or you don't have permission to delete it.";
+    redirectAfterDelete($role);
 }
 
 $comp = $result->fetch_assoc();
 
-// Only allow delete if status is Pending
-if ($comp['status'] != 'Pending') {
-    $_SESSION['error'] = "You can only delete complaints with 'Pending' status!";
-    redirectBack($role);
+if ($comp['status'] !== 'Pending') {
+    $_SESSION['error'] = "You can only delete complaints with 'Pending' status.";
+    redirectAfterDelete($role);
 }
 
-// Delete image file from server if exists
-if ($comp['image_path'] && file_exists($comp['image_path'])) {
-    unlink($comp['image_path']);
-}
-
-// Delete from database
-$del = $conn->prepare("DELETE FROM complaints WHERE complaint_id = ? AND user_id = ?");
+$del = $conn->prepare("DELETE FROM complaints WHERE complaint_id = ? AND user_id = ? AND status = 'Pending'");
 $del->bind_param('ii', $id, $uid);
 $del->execute();
 
-$_SESSION['success'] = "Complaint deleted successfully!";
-redirectBack($role);
-
-function redirectBack($role) {
-    if ($role == 'student') header("Location: student/view.php");
-    elseif ($role == 'teacher') header("Location: teacher/view.php");
-    else header("Location: index.php");
-    exit();
+if ($del->affected_rows === 1) {
+    // Only remove uploaded file after the database record is confirmed deleted
+    deleteStoredUpload($comp['image_path'] ?? null);
+    $_SESSION['success'] = 'Complaint deleted successfully!';
+} else {
+    $_SESSION['error'] = "Complaint could not be deleted (it may no longer be in 'Pending' status).";
 }
-?>
+
+redirectAfterDelete($role);
