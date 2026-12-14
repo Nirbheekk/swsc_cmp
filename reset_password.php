@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/includes/db.php';
+sendNoStoreHeaders();
 $pageTitle = 'Reset Password - SWSC Portal';
 
 $token = trim((string)($_GET['token'] ?? $_POST['token'] ?? ''));
@@ -10,7 +11,7 @@ $error = null;
 
 if ($token !== '' && preg_match('/^[a-f0-9]{64}$/i', $token)) {
     $tokenHash = hashResetToken($token);
-    $stmt = $conn->prepare('SELECT user_id, email FROM users WHERE reset_token = ? AND reset_expires > NOW() LIMIT 1');
+    $stmt = $conn->prepare('SELECT user_id, email FROM users WHERE reset_token = ? AND reset_expires > NOW() AND is_active = 1 LIMIT 1');
     $stmt->bind_param('s', $tokenHash);
     $stmt->execute();
     $result = $stmt->get_result();
@@ -41,12 +42,21 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         } else {
             $hashed = hashPassword($password);
             $uid = (int)$user['user_id'];
-            $update = $conn->prepare('UPDATE users SET password = ?, reset_token = NULL, reset_expires = NULL WHERE user_id = ?');
+            // Increment session_version to invalidate all previously active sessions for this user
+            $update = $conn->prepare(
+                'UPDATE users SET password = ?, reset_token = NULL, reset_expires = NULL, session_version = session_version + 1 WHERE user_id = ? AND is_active = 1'
+            );
             $update->bind_param('si', $hashed, $uid);
             $update->execute();
 
             clearFailedLogins($conn, (string)$user['email'], getClientIp());
-            $success = 'Password reset successfully! You can now log in with your new password.';
+            logSecurityEvent('PASSWORD_RESET_COMPLETED', 'user_id=' . $uid . ' sessions_invalidated=true');
+
+            // Clear any current browser session state and regenerate session ID
+            $_SESSION = [];
+            session_regenerate_id(true);
+
+            $success = 'Password reset successfully! All previous sessions have been signed out. You can now log in with your new password.';
             $tokenValid = false;
         }
     }
@@ -58,11 +68,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title><?php echo e($pageTitle); ?></title>
-    <link rel="icon" type="image/svg+xml" href="favicon.svg">
-    <link rel="alternate icon" href="favicon.ico">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css">
-    <link rel="stylesheet" href="css/style.css">
+    <?php echo renderHeadAssets(''); ?>
 </head>
 <body class="auth-bg">
 <div class="container">
@@ -104,6 +110,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     </div>
   </div>
 </div>
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+<?php echo renderFooterScripts(''); ?>
 </body>
 </html>

@@ -1,8 +1,12 @@
 import { test, expect } from '@playwright/test';
-import { queryRows, TEST_USERS } from '../helpers/db';
-import { loginAs, logout, submitComplaint } from '../helpers/auth';
+import { clearLoginAttempts, queryRows, TEST_USERS } from '../helpers/db';
+import { loginAs, logout, submitComplaintWithToken } from '../helpers/auth';
 
 test.describe('Security - XSS & SQL Injection Defense', () => {
+  test.beforeEach(async () => {
+    await clearLoginAttempts();
+  });
+
   test('neutralizes stored XSS in complaint fields and admin remarks without script execution', async ({ page }) => {
     let dialogTriggered = false;
     page.on('dialog', async (d) => {
@@ -14,13 +18,13 @@ test.describe('Security - XSS & SQL Injection Defense', () => {
     const xssDesc = '<img src=x onerror="alert(1)"> Safe Description';
 
     await loginAs(page, TEST_USERS.studentA.email, TEST_USERS.studentA.password);
-    const tid = await submitComplaint(page, 'student', {
+    const created = await submitComplaintWithToken(page, 'student', {
       title: xssTitle,
       description: xssDesc,
       priority: 'Low',
     });
 
-    const rows = await queryRows('SELECT complaint_id FROM complaints WHERE tracking_id = ?', [tid]);
+    const rows = await queryRows('SELECT complaint_id FROM complaints WHERE tracking_id = ?', [created.trackingId]);
     const compId = Number(rows[0].complaint_id);
 
     await page.goto('/student/view.php');
@@ -40,10 +44,11 @@ test.describe('Security - XSS & SQL Injection Defense', () => {
 
     // Reflected XSS check on track.php query parameter
     await page.goto('/track.php?tracking_id=%22%3E%3Cscript%3Ealert(1)%3C/script%3E');
-    await expect(page.locator('[data-testid="tracking-not-found"]')).toBeVisible();
+    await expect(page.locator('[data-testid="tracking-query-notice"]')).toBeVisible();
 
-    // Verify stored XSS also safe on public tracking page
-    await page.goto(`/track.php?tracking_id=${encodeURIComponent(tid)}`);
+    // Verify stored XSS also safe on public tracking page via POST with private tracking token
+    await page.fill('[data-testid="tracking-input"]', created.trackingToken);
+    await page.click('[data-testid="tracking-submit"]');
     await expect(page.locator('[data-testid="tracking-result"]')).toContainText('<script>alert("xss-title")</script>');
 
     expect(dialogTriggered).toBe(false);

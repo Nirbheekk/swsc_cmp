@@ -4,9 +4,9 @@
 
 - **Total Functional / Architectural / UI Bugs Discovered**: 15
 - **Total Functional / Architectural / UI Bugs Fixed**: 15
-- **Total Security Issues Discovered**: 14 (see `docs/SECURITY_AUDIT.md`)
-- **Total Security Issues Fixed**: 14
-- **PHP Syntax Errors**: 0 across all 26 PHP files
+- **Total Security Issues Discovered**: 21 (14 Round-1 + 7 Round-2 remediations; see `docs/SECURITY_AUDIT.md`)
+- **Total Security Issues Fixed**: 21
+- **PHP Syntax Errors**: 0 across all 29 PHP files (28 app files + 1 PHP unit test suite)
 
 ---
 

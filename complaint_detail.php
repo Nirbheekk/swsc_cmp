@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/includes/db.php';
+sendNoStoreHeaders();
 
 if (!isset($_SESSION['user_id']) || !isset($_SESSION['role']) || !isValidRole((string)$_SESSION['role'])) {
     safeRedirect('login.php');
@@ -124,10 +125,16 @@ include __DIR__ . '/includes/header.php';
     </ul>
   <?php endif; ?>
 
-  <p class="text-muted small mt-3 mb-0">
-    <i class="bi bi-info-circle"></i> Keep this Tracking ID to check status anytime at
-    <a href="track.php?tracking_id=<?php echo e(urlencode((string)$comp['tracking_id'])); ?>">Track Complaint</a>.
-  </p>
+  <div class="alert alert-light border mt-3 mb-0">
+    <div class="small">
+      <strong>Private Tracking Token:</strong>
+      <code id="detail-token-code" class="token-code" data-testid="detail-tracking-token"><?php echo e($comp['tracking_token']); ?></code>
+      <button type="button" class="btn btn-sm btn-outline-secondary ms-2" data-copy-target="#detail-token-code">Copy Token</button>
+    </div>
+    <p class="text-muted small mt-1 mb-0">
+      <i class="bi bi-lock"></i> Keep this Private Tracking Token confidential. Paste it on the <a href="track.php">Track Complaint</a> page to check status without logging in (the short Reference ID alone cannot be used publicly).
+    </p>
+  </div>
 </div>
 
 <?php include __DIR__ . '/includes/footer.php'; ?>

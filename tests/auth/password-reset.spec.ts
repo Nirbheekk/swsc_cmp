@@ -1,25 +1,42 @@
 import { test, expect } from '@playwright/test';
 import crypto from 'crypto';
-import { clearCapturedEmails, executeSql, queryRows, readCapturedEmails, TEST_USERS } from '../helpers/db';
-import { loginAs, logout } from '../helpers/auth';
+import { clearCapturedEmails, clearLoginAttempts, executeSql, queryRows, readCapturedEmails, TEST_USERS } from '../helpers/db';
+import { loginAs, logout, submitComplaint } from '../helpers/auth';
 
-test.describe('Authentication - Password Reset', () => {
-  test('completes full forgot-password and reset-password workflow with hashed token storage', async ({ page }) => {
+test.describe('Authentication - Password Reset, Rate Limiting & Session Invalidation', () => {
+  test.beforeEach(async () => {
+    await clearLoginAttempts();
+  });
+
+  test('enforces cooldown, account/IP limits, hashed token storage, and invalidates existing active sessions on password reset', async ({ browser }) => {
     clearCapturedEmails();
     const target = TEST_USERS.studentB;
 
-    await page.goto('/forgot_password.php');
-    await page.fill('input[name="email"]', target.email);
-    await page.click('[data-testid="forgot-submit"]');
-    await expect(page.locator('[data-testid="forgot-success"]')).toBeVisible();
+    // Context A: Student B logs in and maintains an active session
+    const ctxA = await browser.newContext();
+    const pageA = await ctxA.newPage();
+    await loginAs(pageA, target.email, target.password);
+    await expect(pageA).toHaveURL(/student\/dashboard\.php/);
 
-    const emails = readCapturedEmails();
-    const resetMail = emails.find((m) => m.to.includes(target.email) && m.subject.includes('Password Reset'));
-    expect(resetMail).toBeDefined();
+    const versionBefore = Number((await queryRows('SELECT session_version FROM users WHERE email = ?', [target.email]))[0].session_version);
 
-    const match = resetMail!.html.match(/reset_password\.php\?token=([a-f0-9]{64})/i);
-    expect(match).not.toBeNull();
-    const rawToken = match![1];
+    // Context B: Request password reset for target & unknown email -> identical generic response
+    const ctxB = await browser.newContext();
+    const pageB = await ctxB.newPage();
+
+    await pageB.goto('/forgot_password.php');
+    await pageB.fill('input[name="email"]', 'unknown.nonexistent@test.swsc.local');
+    await pageB.click('[data-testid="forgot-submit"]');
+    const unknownMsg = (await pageB.locator('[data-testid="forgot-success"]').textContent())?.trim();
+
+    await pageB.fill('input[name="email"]', target.email);
+    await pageB.click('[data-testid="forgot-submit"]');
+    const knownMsg = (await pageB.locator('[data-testid="forgot-success"]').textContent())?.trim();
+    expect(knownMsg).toBe(unknownMsg);
+
+    const emailsAfterFirst = readCapturedEmails().filter((m) => m.to.includes(target.email) && m.subject.includes('Password Reset'));
+    expect(emailsAfterFirst.length).toBe(1);
+    const rawToken = emailsAfterFirst[0].html.match(/reset_password\.php\?token=([a-f0-9]{64})/i)![1];
 
     // Verify DB stores SHA-256 hash rather than raw token
     const dbRow = await queryRows('SELECT reset_token FROM users WHERE email = ?', [target.email]);
@@ -27,34 +44,154 @@ test.describe('Authentication - Password Reset', () => {
     expect(dbRow[0].reset_token).toBe(expectedHash);
     expect(dbRow[0].reset_token).not.toBe(rawToken);
 
-    // Complete password reset
-    await page.goto(`/reset_password.php?token=${rawToken}`);
-    await page.fill('input[name="password"]', 'NewResetPass9');
-    await page.fill('input[name="password_confirm"]', 'NewResetPass9');
-    await page.click('[data-testid="reset-submit"]');
-    await expect(page.locator('[data-testid="reset-success"]')).toBeVisible();
+    // Cooldown enforcement: immediate second request returns same generic response,
+    // does NOT overwrite active reset_token, and does NOT send a second email
+    await pageB.fill('input[name="email"]', target.email);
+    await pageB.click('[data-testid="forgot-submit"]');
+    await expect(pageB.locator('[data-testid="forgot-success"]')).toHaveText(knownMsg!);
 
-    // Login with new password succeeds
-    await loginAs(page, target.email, 'NewResetPass9');
-    await expect(page).toHaveURL(/student\/dashboard\.php/);
-    await logout(page);
+    const dbRowAfterCooldown = await queryRows('SELECT reset_token FROM users WHERE email = ?', [target.email]);
+    expect(dbRowAfterCooldown[0].reset_token).toBe(expectedHash);
+    const emailsAfterSecond = readCapturedEmails().filter((m) => m.to.includes(target.email) && m.subject.includes('Password Reset'));
+    expect(emailsAfterSecond.length).toBe(1);
+
+    // Context A is STILL valid before reset is completed
+    await pageA.goto('/student/dashboard.php');
+    await expect(pageA).toHaveURL(/student\/dashboard\.php/);
+
+    // Complete password reset in Context B
+    await pageB.goto(`/reset_password.php?token=${rawToken}`);
+    await pageB.fill('input[name="password"]', 'NewResetPass9');
+    await pageB.fill('input[name="password_confirm"]', 'NewResetPass9');
+    await pageB.click('[data-testid="reset-submit"]');
+    await expect(pageB.locator('[data-testid="reset-success"]')).toBeVisible();
+
+    // Verify session_version incremented
+    const versionAfter = Number((await queryRows('SELECT session_version FROM users WHERE email = ?', [target.email]))[0].session_version);
+    expect(versionAfter).toBe(versionBefore + 1);
+
+    // Context A's previously active session MUST now be rejected immediately!
+    await pageA.goto('/student/dashboard.php');
+    await expect(pageA).toHaveURL(/login\.php/);
+    await expect(pageA.locator('[data-testid="login-error"]')).toContainText('invalidated');
+
+    // Fresh login with new password succeeds
+    await loginAs(pageB, target.email, 'NewResetPass9');
+    await expect(pageB).toHaveURL(/student\/dashboard\.php/);
+    await logout(pageB);
 
     // Token cannot be reused
-    await page.goto(`/reset_password.php?token=${rawToken}`);
-    await expect(page.locator('[data-testid="reset-invalid"]')).toBeVisible();
+    const reuseResp = await pageB.goto(`/reset_password.php?token=${rawToken}`);
+    expect(reuseResp?.status()).toBe(400);
+    await expect(pageB.locator('[data-testid="reset-invalid"]')).toBeVisible();
 
-    // Restore studentB's original password for downstream tests
-    await page.goto('/forgot_password.php');
+    // Restore original password for downstream tests
+    await clearLoginAttempts();
     clearCapturedEmails();
-    await page.fill('input[name="email"]', target.email);
-    await page.click('[data-testid="forgot-submit"]');
+    await pageB.goto('/forgot_password.php');
+    await pageB.fill('input[name="email"]', target.email);
+    await pageB.click('[data-testid="forgot-submit"]');
     const restoreMail = readCapturedEmails().find((m) => m.to.includes(target.email));
     const restoreToken = restoreMail!.html.match(/reset_password\.php\?token=([a-f0-9]{64})/i)![1];
-    await page.goto(`/reset_password.php?token=${restoreToken}`);
-    await page.fill('input[name="password"]', target.password);
-    await page.fill('input[name="password_confirm"]', target.password);
-    await page.click('[data-testid="reset-submit"]');
-    await expect(page.locator('[data-testid="reset-success"]')).toBeVisible();
+    await pageB.goto(`/reset_password.php?token=${restoreToken}`);
+    await pageB.fill('input[name="password"]', target.password);
+    await pageB.fill('input[name="password_confirm"]', target.password);
+    await pageB.click('[data-testid="reset-submit"]');
+    await expect(pageB.locator('[data-testid="reset-success"]')).toBeVisible();
+
+    await ctxA.close();
+    await ctxB.close();
+  });
+
+  test('enforces account hourly limit and IP-wide hourly limit on forgot_password.php', async ({ page }) => {
+    const email = TEST_USERS.studentB.email;
+    await clearLoginAttempts();
+    clearCapturedEmails();
+
+    // Seed 5 past requests (>60s ago, within 1 hour) for studentB to trigger account hourly limit
+    for (let i = 0; i < 5; i++) {
+      await executeSql(
+        "INSERT INTO password_reset_requests (email, ip_address, requested_at) VALUES (?, '198.51.100.10', DATE_SUB(NOW(), INTERVAL 10 MINUTE))",
+        [email]
+      );
+    }
+
+    await page.goto('/forgot_password.php');
+    await page.fill('input[name="email"]', email);
+    await page.click('[data-testid="forgot-submit"]');
+    await expect(page.locator('[data-testid="forgot-success"]')).toBeVisible();
+    expect(readCapturedEmails().length).toBe(0);
+
+    // Seed 15 requests for local client IP to trigger IP-wide HTTP 429 throttle
+    for (let i = 0; i < 15; i++) {
+      await executeSql(
+        "INSERT INTO password_reset_requests (email, ip_address, requested_at) VALUES (?, '127.0.0.1', DATE_SUB(NOW(), INTERVAL 5 MINUTE))",
+        [`flood${i}@test.swsc.local`]
+      );
+    }
+    await page.fill('input[name="email"]', 'another@test.swsc.local');
+    await page.click('[data-testid="forgot-submit"]');
+    await expect(page.locator('[data-testid="forgot-error"]')).toContainText('Too many password reset requests');
+
+    await clearLoginAttempts();
+  });
+
+  test('admin password reset invalidates active user sessions and anonymization preserves complaint history', async ({ browser }) => {
+    // Create a disposable student account who submits a complaint
+    const disposableEmail = `retention.student.${Date.now()}@test.swsc.local`;
+    const ctxUser = await browser.newContext();
+    const pageUser = await ctxUser.newPage();
+
+    await pageUser.goto('/register.php');
+    await pageUser.fill('input[name="full_name"]', 'Retention Test Student');
+    await pageUser.fill('input[name="email"]', disposableEmail);
+    await pageUser.fill('input[name="phone"]', '9841666777');
+    await pageUser.fill('input[name="password"]', 'RetainPass1');
+    await pageUser.click('[data-testid="register-submit"]');
+    await expect(pageUser).toHaveURL(/student\/dashboard\.php/);
+
+    const tid = await submitComplaint(pageUser, 'student', {
+      title: 'Complaint Must Survive Account Anonymization',
+      description: 'Audit record retention test.',
+      priority: 'Medium',
+    });
+    const uid = Number((await queryRows('SELECT user_id FROM users WHERE email = ?', [disposableEmail]))[0].user_id);
+
+    // Admin triggers Reset & Sign Out in separate context
+    const ctxAdmin = await browser.newContext();
+    const pageAdmin = await ctxAdmin.newPage();
+    await loginAs(pageAdmin, TEST_USERS.admin.email, TEST_USERS.admin.password);
+    await pageAdmin.goto('/admin/users.php');
+
+    pageAdmin.once('dialog', (d) => d.accept());
+    await pageAdmin.click(`[data-testid="admin-reset-user-${uid}"]`);
+    await expect(pageAdmin.locator('[data-testid="admin-users-success"]')).toContainText('sessions invalidated');
+
+    // User's previously active session is immediately rejected
+    await pageUser.goto('/student/dashboard.php');
+    await expect(pageUser).toHaveURL(/login\.php/);
+    await expect(pageUser.locator('[data-testid="login-error"]')).toContainText('invalidated');
+
+    // Admin anonymizes/deactivates the disposable user -> complaints & history MUST remain intact
+    pageAdmin.once('dialog', (d) => d.accept());
+    await pageAdmin.click(`[data-testid="admin-anonymize-user-${uid}"]`);
+    await expect(pageAdmin.locator('[data-testid="admin-users-success"]')).toContainText('preserved');
+
+    const compRows = await queryRows('SELECT complaint_id FROM complaints WHERE tracking_id = ?', [tid]);
+    expect(compRows.length).toBe(1);
+    const histRows = await queryRows('SELECT history_id FROM complaint_status_history WHERE complaint_id = ?', [Number(compRows[0].complaint_id)]);
+    expect(histRows.length).toBeGreaterThanOrEqual(1);
+
+    // Anonymized user cannot log in
+    await pageUser.goto('/login.php');
+    await pageUser.fill('input[name="email"]', disposableEmail);
+    await pageUser.fill('input[name="password"]', 'RetainPass1');
+    await pageUser.click('[data-testid="login-submit"]');
+    await expect(pageUser.locator('[data-testid="login-error"]')).toBeVisible();
+
+    await logout(pageAdmin);
+    await ctxUser.close();
+    await ctxAdmin.close();
   });
 
   test('rejects invalid and expired reset tokens cleanly', async ({ page }) => {
@@ -62,7 +199,6 @@ test.describe('Authentication - Password Reset', () => {
     expect(resInvalid?.status()).toBe(400);
     await expect(page.locator('[data-testid="reset-invalid"]')).toBeVisible();
 
-    // Inject an expired token for studentB
     const expiredRaw = 'a'.repeat(64);
     const expiredHash = crypto.createHash('sha256').update(expiredRaw).digest('hex');
     await executeSql(

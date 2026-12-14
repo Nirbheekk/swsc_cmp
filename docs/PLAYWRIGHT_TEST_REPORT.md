@@ -9,11 +9,14 @@
 
 | Metric | Count |
 |---|---|
-| **Total Playwright Tests** | **47** |
-| **Passed** | **47** |
-| **Failed** | **0** |
-| **Blocked / Skipped (Playwright)** | **0** |
-| **Flaky** | **0** |
+| **PHP Syntax Lint (`php -l`)** | **29 / 29 PASS (0 errors)** |
+| **PHP Security Unit Tests (`tests/unit/security_unit_tests.php`)** | **22 / 22 PASS (0 failed)** |
+| **TypeScript Check (`tsc --noEmit`)** | **0 errors** |
+| **Total Playwright E2E Tests** | **49** |
+| **Playwright Passed** | **49** |
+| **Playwright Failed** | **0** |
+| **Playwright Skipped / Flaky** | **0** |
+| **Browser CSP Violations & Console Errors** | **0** |
 | **Live External Gmail SMTP Test** | **NOT TESTED / BLOCKED** (pending App Password rotation & approved test mailbox) |
 
 ---

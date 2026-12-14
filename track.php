@@ -1,34 +1,54 @@
 <?php
 require_once __DIR__ . '/includes/db.php';
+sendNoStoreHeaders();
 $pageTitle = 'Track Complaint - SWSC Portal';
 
 $complaint = null;
 $searched = false;
-$tid = '';
+$rateLimitError = null;
+$queryNotice = null;
+$submittedToken = '';
+
+// Do NOT perform public lookups via GET query strings to prevent secret tokens leaking
+// into web server access logs, browser history, or Referer headers.
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'GET' && (isset($_GET['tracking_id']) || isset($_GET['token']))) {
+    $queryNotice = 'For your privacy, public tracking requires submitting your 32-character Private Tracking Token using the form below.';
+}
 
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     csrfCheck();
-    $tid = trim((string)($_POST['tracking_id'] ?? ''));
+    $submittedToken = strtolower(trim((string)($_POST['tracking_token'] ?? $_POST['tracking_id'] ?? '')));
+    $ip = getClientIp();
     $searched = true;
-} else {
-    $tid = trim((string)($_GET['tracking_id'] ?? $_GET['token'] ?? ''));
-    $searched = ($tid !== '');
-}
 
-if ($tid !== '' && strlen($tid) <= 64) {
-    // Public query intentionally excludes all personal submitter fields (name, email, phone) and private evidence images
-    $sql = 'SELECT c.tracking_id, c.title, c.priority, c.status, c.is_anonymous,
-                   c.resolution_remarks, c.created_at, c.updated_at, c.resolved_at,
-                   cat.category_name
-            FROM complaints c
-            LEFT JOIN categories cat ON c.category_id = cat.category_id
-            WHERE c.tracking_id = ? OR c.tracking_token = ?
-            LIMIT 1';
-    $stmt = $conn->prepare($sql);
-    $stmt->bind_param('ss', $tid, $tid);
-    $stmt->execute();
-    $result = $stmt->get_result();
-    $complaint = $result->fetch_assoc() ?: null;
+    try {
+        if (isTrackingRateLimited($conn, $ip)) {
+            http_response_code(429);
+            logSecurityEvent('TRACKING_IP_THROTTLED', 'IP=' . $ip);
+            $rateLimitError = 'Too many tracking lookup attempts. Please wait 15 minutes before trying again.';
+        } else {
+            // Public lookup strictly requires the 128-bit (32 hex chars) private tracking_token.
+            // Short human-readable Reference IDs (e.g. CMP-XXXXXXXX) alone cannot retrieve complaints.
+            if (preg_match('/^[a-f0-9]{32}$/', $submittedToken)) {
+                $sql = 'SELECT c.tracking_id, c.title, c.priority, c.status, c.is_anonymous,
+                               c.resolution_remarks, c.created_at, c.updated_at, c.resolved_at,
+                               cat.category_name
+                        FROM complaints c
+                        LEFT JOIN categories cat ON c.category_id = cat.category_id
+                        WHERE c.tracking_token = ?
+                        LIMIT 1';
+                $stmt = $conn->prepare($sql);
+                $stmt->bind_param('s', $submittedToken);
+                $stmt->execute();
+                $result = $stmt->get_result();
+                $complaint = $result->fetch_assoc() ?: null;
+            }
+            recordTrackingAttempt($conn, $ip, $complaint !== null);
+        }
+    } catch (RateLimitUnavailableException $e) {
+        http_response_code(503);
+        $rateLimitError = 'Public tracking is temporarily unavailable. Please try again shortly.';
+    }
 }
 ?>
 <!DOCTYPE html>
@@ -37,11 +57,7 @@ if ($tid !== '' && strlen($tid) <= 64) {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title><?php echo e($pageTitle); ?></title>
-    <link rel="icon" type="image/svg+xml" href="favicon.svg">
-    <link rel="alternate icon" href="favicon.ico">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css">
-    <link rel="stylesheet" href="css/style.css">
+    <?php echo renderHeadAssets(''); ?>
 </head>
 <body class="auth-bg">
 <div class="container">
@@ -49,23 +65,33 @@ if ($tid !== '' && strlen($tid) <= 64) {
     <div class="col-12 col-sm-10 col-md-8 col-lg-6">
       <div class="card p-4 shadow">
         <h3 class="text-center text-primary"><i class="bi bi-search"></i> Track Your Complaint</h3>
-        <form method="POST" class="mt-3">
+        <p class="text-muted small text-center mb-3">
+          Enter your confidential <strong>32-character Private Tracking Token</strong> (provided after complaint submission or inside your dashboard). Short Reference IDs (e.g. <code>CMP-...</code>) are for college communication only and cannot look up complaints publicly.
+        </p>
+
+        <?php if ($queryNotice !== null): ?>
+          <div class="alert alert-info small" role="alert" data-testid="tracking-query-notice"><?php echo e($queryNotice); ?></div>
+        <?php endif; ?>
+
+        <form method="POST" class="mt-2" autocomplete="off">
           <?php echo csrfField(); ?>
-          <label for="tracking-input" class="form-label visually-hidden">Tracking ID or Token</label>
+          <label for="tracking-input" class="form-label">Private Tracking Token</label>
           <div class="input-group mb-3">
-            <input id="tracking-input" type="text" name="tracking_id" class="form-control" placeholder="Enter Tracking ID (e.g. CMP-4F8A2B1C)" value="<?php echo e($tid); ?>" required maxlength="64" data-testid="tracking-input">
+            <input id="tracking-input" type="text" name="tracking_token" class="form-control token-code" placeholder="Paste 32-character private tracking token" value="" required maxlength="64" data-testid="tracking-input">
             <button class="btn btn-primary" type="submit" data-testid="tracking-submit">Track</button>
           </div>
         </form>
 
-        <?php if ($complaint !== null): ?>
+        <?php if ($rateLimitError !== null): ?>
+          <div class="alert alert-danger mb-0" role="alert" data-testid="tracking-rate-limited"><?php echo e($rateLimitError); ?></div>
+        <?php elseif ($complaint !== null): ?>
           <div class="tracking-box mt-3" data-testid="tracking-result">
             <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
               <h5 class="mb-0"><?php echo e($complaint['title']); ?></h5>
               <?php echo getStatusBadge((string)$complaint['status']); ?>
             </div>
             <hr class="my-2">
-            <p class="mb-1"><strong>Tracking ID:</strong> <span data-testid="tracked-id"><?php echo e($complaint['tracking_id']); ?></span></p>
+            <p class="mb-1"><strong>Reference ID:</strong> <span data-testid="tracked-id"><?php echo e($complaint['tracking_id']); ?></span></p>
             <p class="mb-1"><strong>Category:</strong> <?php echo e($complaint['category_name'] ?? 'Uncategorized'); ?></p>
             <p class="mb-1"><strong>Priority:</strong> <?php echo getPriorityBadge((string)$complaint['priority']); ?></p>
             <p class="mb-1"><strong>Submitted By:</strong>
@@ -89,11 +115,11 @@ if ($tid !== '' && strlen($tid) <= 64) {
               </div>
             <?php endif; ?>
             <p class="text-muted small mt-3 mb-0">
-              <i class="bi bi-lock"></i> Personal details and uploaded attachments are hidden on the public tracking page for privacy. Log in to view full details.
+              <i class="bi bi-lock"></i> Personal details, full description, and uploaded attachments are hidden on the public tracking page for privacy. Log in to view complete details.
             </p>
           </div>
         <?php elseif ($searched): ?>
-          <div class="alert alert-warning mb-0" role="alert" data-testid="tracking-not-found">No complaint found with that Tracking ID.</div>
+          <div class="alert alert-warning mb-0" role="alert" data-testid="tracking-not-found">No complaint found matching the provided tracking token.</div>
         <?php endif; ?>
 
         <p class="text-center mt-3 mb-0"><a href="index.php">Back to Home</a></p>
@@ -101,6 +127,6 @@ if ($tid !== '' && strlen($tid) <= 64) {
     </div>
   </div>
 </div>
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+<?php echo renderFooterScripts(''); ?>
 </body>
 </html>

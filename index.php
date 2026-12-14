@@ -8,11 +8,7 @@ $navRole = isset($_SESSION['role']) && isValidRole((string)$_SESSION['role']) ? 
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>SWSC Complaint Portal - Southwestern State College</title>
-    <link rel="icon" type="image/svg+xml" href="favicon.svg">
-    <link rel="alternate icon" href="favicon.ico">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css">
-    <link rel="stylesheet" href="css/style.css">
+    <?php echo renderHeadAssets(''); ?>
 </head>
 <body class="d-flex flex-column min-vh-100">
 <nav class="navbar navbar-expand-lg navbar-dark bg-primary">
@@ -84,6 +80,6 @@ $navRole = isset($_SESSION['role']) && isValidRole((string)$_SESSION['role']) ? 
 </div>
 </main>
 
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+<?php echo renderFooterScripts(''); ?>
 </body>
 </html>

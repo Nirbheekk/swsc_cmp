@@ -5,8 +5,12 @@ $pageTitle = 'Submit Complaint (Teacher)';
 
 $error = null;
 $createdTrackingId = $_SESSION['flash_tracking_id'] ?? null;
+$createdTrackingToken = $_SESSION['flash_tracking_token'] ?? null;
 $mailNote = $_SESSION['flash_mail_note'] ?? null;
-unset($_SESSION['flash_tracking_id'], $_SESSION['flash_mail_note']);
+unset($_SESSION['flash_tracking_id'], $_SESSION['flash_tracking_token'], $_SESSION['flash_mail_note']);
+if ($createdTrackingToken !== null) {
+    sendNoStoreHeaders();
+}
 
 $formValues = [
     'category_id'  => (int)($_POST['category_id'] ?? 0),
@@ -40,6 +44,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             try {
                 $created = createComplaintRecord($conn, $uid, $cat, $title, $desc, $imgPath, $priority, $anonymous);
                 $tracking = $created['tracking_id'];
+                $trackingToken = $created['tracking_token'];
 
                 $mailOk = true;
                 if (!$anonymous && !empty($_SESSION['email'])) {
@@ -48,7 +53,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                     $catStmt->execute();
                     $catRow = $catStmt->get_result()->fetch_assoc();
                     $catName = (string)($catRow['category_name'] ?? '');
-                    $mailOk = notifyUserNewComplaint((string)$_SESSION['email'], (string)$_SESSION['full_name'], $tracking, $title, $priority, $catName);
+                    $mailOk = notifyUserNewComplaint((string)$_SESSION['email'], (string)$_SESSION['full_name'], $tracking, $title, $priority, $catName, $trackingToken);
                 }
 
                 if (!notifyAdminNewComplaint($tracking, $title, $priority)) {
@@ -56,6 +61,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 }
 
                 $_SESSION['flash_tracking_id'] = $tracking;
+                $_SESSION['flash_tracking_token'] = $trackingToken;
                 if (!$mailOk) {
                     $_SESSION['flash_mail_note'] = 'Your complaint was saved, but the email notification could not be sent right now.';
                 }
@@ -79,7 +85,15 @@ include __DIR__ . '/../includes/header.php';
 
 <?php if ($createdTrackingId !== null): ?>
   <div class="alert alert-success" role="alert" data-testid="complaint-success">
-    Complaint submitted! Tracking ID: <strong data-testid="created-tracking-id"><?php echo e($createdTrackingId); ?></strong>
+    <p class="mb-1">Complaint submitted! Reference ID: <strong data-testid="created-tracking-id"><?php echo e($createdTrackingId); ?></strong></p>
+    <?php if ($createdTrackingToken !== null): ?>
+      <p class="mb-1">
+        Private Tracking Token:
+        <code id="created-token-code" class="token-code" data-testid="created-tracking-token"><?php echo e($createdTrackingToken); ?></code>
+        <button type="button" class="btn btn-sm btn-outline-success ms-2" data-copy-target="#created-token-code">Copy Token</button>
+      </p>
+      <small class="d-block text-muted">Keep this Private Tracking Token confidential. You need it to check status on the public tracking page (the short Reference ID is for college reference only).</small>
+    <?php endif; ?>
   </div>
 <?php endif; ?>
 <?php if ($mailNote !== null): ?>

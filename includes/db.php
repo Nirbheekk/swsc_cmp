@@ -3,6 +3,17 @@ declare(strict_types=1);
 
 define('PROJECT_ROOT', realpath(__DIR__ . '/..') ?: dirname(__DIR__));
 
+// Pinned CDN assets with verified SHA-384 Subresource Integrity hashes
+define('CDN_BOOTSTRAP_CSS_URL', 'https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css');
+define('CDN_BOOTSTRAP_CSS_SRI', 'sha384-9ndCyUaIbzAi2FUVXJi0CjmCapSmO7SnpJef0486qhLnuZ2cdeRhO02iuK6FUUVM');
+define('CDN_BOOTSTRAP_ICONS_URL', 'https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css');
+define('CDN_BOOTSTRAP_ICONS_SRI', 'sha384-l4UPAMHGzl7zwogLW4nOwaU2XTk6oiM1jhCRQstZEndoIiA2I5bg6fST3wzBSRBD');
+define('CDN_BOOTSTRAP_JS_URL', 'https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js');
+define('CDN_BOOTSTRAP_JS_SRI', 'sha384-geWF76RCwLtnZ8qwWowPQNguL3RmwHVBC9FhGdlKrxdiJJigb/j/68SIy3Te4Bkz');
+
+/** Thrown when a security rate-limit storage query fails (forces fail-closed behavior) */
+class RateLimitUnavailableException extends \RuntimeException {}
+
 // Database defaults (override via environment variables in staging/production/tests)
 if (!defined('DB_HOST')) {
     define('DB_HOST', getenv('SWSC_DB_HOST') !== false ? (string)getenv('SWSC_DB_HOST') : 'localhost');
@@ -52,6 +63,17 @@ function logAppError(string $context, string $message): void {
     file_put_contents($dir . '/app_errors.log', $line, FILE_APPEND | LOCK_EX);
 }
 
+/** Append a security audit event to logs/security.log (never log passwords or secret tokens) */
+function logSecurityEvent(string $event, string $details): void {
+    $dir = PROJECT_ROOT . '/logs';
+    if (!is_dir($dir)) {
+        mkdir($dir, 0775, true);
+    }
+    $cleanDetails = sanitizeSecretFromLog($details);
+    $line = '[' . date('Y-m-d H:i:s') . "] [$event] $cleanDetails" . PHP_EOL;
+    file_put_contents($dir . '/security.log', $line, FILE_APPEND | LOCK_EX);
+}
+
 /** Redact configured SMTP or DB passwords from log messages */
 function sanitizeSecretFromLog(string $text): string {
     $secrets = [
@@ -80,7 +102,7 @@ function isHttpsRequest(): bool {
     return false;
 }
 
-/** Emit baseline security headers for all web responses */
+/** Emit baseline security headers (strict CSP with no 'unsafe-inline') */
 function sendSecurityHeaders(): void {
     if (PHP_SAPI === 'cli' || headers_sent()) {
         return;
@@ -92,8 +114,8 @@ function sendSecurityHeaders(): void {
     header('Permissions-Policy: camera=(), microphone=(), geolocation=()');
     header(
         "Content-Security-Policy: default-src 'self'; " .
-        "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; " .
-        "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; " .
+        "style-src 'self' https://cdn.jsdelivr.net; " .
+        "script-src 'self' https://cdn.jsdelivr.net; " .
         "font-src 'self' https://cdn.jsdelivr.net; " .
         "img-src 'self' data:; " .
         "form-action 'self'; " .
@@ -103,6 +125,33 @@ function sendSecurityHeaders(): void {
     if (isHttpsRequest()) {
         header('Strict-Transport-Security: max-age=31536000; includeSubDomains');
     }
+}
+
+/** Prevent caching and referrer leakage on pages that display secret tokens */
+function sendNoStoreHeaders(): void {
+    if (PHP_SAPI === 'cli' || headers_sent()) {
+        return;
+    }
+    header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+    header('Pragma: no-cache');
+    header('Referrer-Policy: no-referrer');
+}
+
+/** Render pinned Bootstrap CSS, Bootstrap Icons CSS (with SRI), favicon, and app stylesheet */
+function renderHeadAssets(string $prefix = ''): string {
+    $p = e($prefix);
+    return '<link rel="icon" type="image/svg+xml" href="' . $p . 'favicon.svg">' . "\n"
+        . '    <link rel="alternate icon" href="' . $p . 'favicon.ico">' . "\n"
+        . '    <link href="' . e(CDN_BOOTSTRAP_CSS_URL) . '" rel="stylesheet" integrity="' . e(CDN_BOOTSTRAP_CSS_SRI) . '" crossorigin="anonymous">' . "\n"
+        . '    <link rel="stylesheet" href="' . e(CDN_BOOTSTRAP_ICONS_URL) . '" integrity="' . e(CDN_BOOTSTRAP_ICONS_SRI) . '" crossorigin="anonymous">' . "\n"
+        . '    <link rel="stylesheet" href="' . $p . 'css/style.css">';
+}
+
+/** Render pinned Bootstrap JS bundle (with SRI) and local app.js */
+function renderFooterScripts(string $prefix = ''): string {
+    $p = e($prefix);
+    return '<script src="' . e(CDN_BOOTSTRAP_JS_URL) . '" integrity="' . e(CDN_BOOTSTRAP_JS_SRI) . '" crossorigin="anonymous"></script>' . "\n"
+        . '<script src="' . $p . 'js/app.js"></script>';
 }
 
 sendSecurityHeaders();
@@ -117,7 +166,7 @@ if (PHP_SAPI !== 'cli') {
         }
         echo '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">'
             . '<title>Service Error - SWSC Complaint Portal</title>'
-            . '<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet"></head>'
+            . '<link href="' . e(CDN_BOOTSTRAP_CSS_URL) . '" rel="stylesheet" integrity="' . e(CDN_BOOTSTRAP_CSS_SRI) . '" crossorigin="anonymous"></head>'
             . '<body class="bg-light"><div class="container mt-5"><div class="alert alert-danger shadow-sm">'
             . '<h5 class="alert-heading">Something went wrong</h5>'
             . '<p class="mb-0">An unexpected server error occurred. Please try again later.</p>'
@@ -141,7 +190,7 @@ try {
     exit('Service temporarily unavailable. Please try again later.');
 }
 
-// Configure hardened session cookies and enforce idle timeout
+// Configure hardened session cookies, idle timeout, and database session_version validation
 if (session_status() === PHP_SESSION_NONE && PHP_SAPI !== 'cli') {
     ini_set('session.use_strict_mode', '1');
     ini_set('session.use_only_cookies', '1');
@@ -163,7 +212,24 @@ if (isset($_SESSION['user_id'])) {
         session_regenerate_id(true);
         $_SESSION['auth_error'] = 'Your session has expired due to inactivity. Please log in again.';
     } else {
-        $_SESSION['last_activity'] = time();
+        // Verify active account status and session_version on every authenticated request
+        $svUid = (int)$_SESSION['user_id'];
+        $svSession = (int)($_SESSION['session_version'] ?? -1);
+        $svStmt = $conn->prepare('SELECT session_version, is_active, role, full_name, email FROM users WHERE user_id = ? LIMIT 1');
+        $svStmt->bind_param('i', $svUid);
+        $svStmt->execute();
+        $svRow = $svStmt->get_result()->fetch_assoc();
+
+        if (!$svRow || (int)$svRow['is_active'] !== 1 || (int)$svRow['session_version'] !== $svSession) {
+            $_SESSION = [];
+            session_regenerate_id(true);
+            $_SESSION['auth_error'] = 'Your session has been invalidated. Please log in again.';
+        } else {
+            $_SESSION['last_activity'] = time();
+            $_SESSION['role'] = (string)$svRow['role'];
+            $_SESSION['full_name'] = (string)$svRow['full_name'];
+            $_SESSION['email'] = (string)$svRow['email'];
+        }
     }
 }
 
@@ -239,7 +305,7 @@ function destroyUserSession(): void {
 }
 
 // ============================================================
-// AUTHENTICATION, PASSWORD & RATE-LIMITING HELPERS
+// AUTHENTICATION, PASSWORD & FAIL-SAFE RATE-LIMITING HELPERS
 // ============================================================
 
 /** Hash a password using bcrypt */
@@ -285,7 +351,7 @@ function verifyPassword(string $password, string $storedHash, ?int $userId = nul
     return false;
 }
 
-/** Hash password reset tokens before storing in the database */
+/** Hash secret tokens (reset tokens, teacher invitation tokens) using SHA-256 */
 function hashResetToken(string $rawToken): string {
     return hash('sha256', $rawToken);
 }
@@ -296,7 +362,10 @@ function getClientIp(): string {
     return filter_var($ip, FILTER_VALIDATE_IP) ? $ip : '0.0.0.0';
 }
 
-/** Check if login is temporarily throttled for an email/IP combination */
+/**
+ * Check if login is temporarily throttled for an email/IP combination.
+ * FAILS CLOSED: throws RateLimitUnavailableException on DB errors instead of returning false.
+ */
 function isLoginRateLimited(mysqli $conn, string $email, string $ip, int $maxPerEmail = 5, int $windowSeconds = 900): bool {
     try {
         $emailNorm = strtolower(trim($email));
@@ -315,27 +384,35 @@ function isLoginRateLimited(mysqli $conn, string $email, string $ip, int $maxPer
         $ipCnt = (int)$ipStmt->get_result()->fetch_assoc()['cnt'];
         return $ipCnt >= ($maxPerEmail * 4);
     } catch (\Throwable $e) {
-        logAppError('RATE_LIMIT_CHECK', $e->getMessage());
-        return false;
+        logAppError('RATE_LIMIT_CHECK_FAIL_CLOSED', $e->getMessage());
+        throw new RateLimitUnavailableException('Login rate-limit check failed.', 0, $e);
     }
 }
 
-/** Record a failed login attempt */
+/**
+ * Record a failed login attempt.
+ * FAILS CLOSED on insert failure; old-entry cleanup runs non-blockingly.
+ */
 function recordFailedLogin(mysqli $conn, string $email, string $ip): void {
     try {
         $emailNorm = strtolower(trim($email));
         $stmt = $conn->prepare('INSERT INTO login_attempts (email, ip_address) VALUES (?, ?)');
         $stmt->bind_param('ss', $emailNorm, $ip);
         $stmt->execute();
+    } catch (\Throwable $e) {
+        logAppError('RATE_LIMIT_RECORD_FAIL_CLOSED', $e->getMessage());
+        throw new RateLimitUnavailableException('Unable to record login attempt.', 0, $e);
+    }
 
-        // Periodically prune entries older than 24 hours
+    // Non-blocking cleanup so maintenance never interferes with auth
+    try {
         $conn->query('DELETE FROM login_attempts WHERE attempted_at < DATE_SUB(NOW(), INTERVAL 24 HOUR)');
     } catch (\Throwable $e) {
-        logAppError('RATE_LIMIT_RECORD', $e->getMessage());
+        logAppError('RATE_LIMIT_PRUNE', $e->getMessage());
     }
 }
 
-/** Clear failed login attempts after successful authentication */
+/** Clear failed login attempts after successful authentication (best-effort) */
 function clearFailedLogins(mysqli $conn, string $email, string $ip): void {
     try {
         $emailNorm = strtolower(trim($email));
@@ -344,6 +421,114 @@ function clearFailedLogins(mysqli $conn, string $email, string $ip): void {
         $stmt->execute();
     } catch (\Throwable $e) {
         logAppError('RATE_LIMIT_CLEAR', $e->getMessage());
+    }
+}
+
+/**
+ * Check IP and account password-reset throttling limits (fails closed on DB error).
+ *
+ * @return array{ip_limited: bool, account_limited: bool, reason: ?string}
+ */
+function checkPasswordResetRateLimit(mysqli $conn, string $email, string $ip): array {
+    $cooldownSec = max(1, (int)getAppConfig('RESET_COOLDOWN_SECONDS', 60));
+    $maxPerAccount = max(1, (int)getAppConfig('RESET_MAX_PER_ACCOUNT', 5));
+    $maxPerIp = max(1, (int)getAppConfig('RESET_MAX_PER_IP', 15));
+    $emailNorm = strtolower(trim($email));
+
+    try {
+        $ipStmt = $conn->prepare('SELECT COUNT(*) AS cnt FROM password_reset_requests WHERE ip_address = ? AND requested_at >= DATE_SUB(NOW(), INTERVAL 1 HOUR)');
+        $ipStmt->bind_param('s', $ip);
+        $ipStmt->execute();
+        if ((int)$ipStmt->get_result()->fetch_assoc()['cnt'] >= $maxPerIp) {
+            return ['ip_limited' => true, 'account_limited' => false, 'reason' => 'ip_hourly_limit'];
+        }
+
+        if ($emailNorm !== '') {
+            $cdStmt = $conn->prepare('SELECT COUNT(*) AS cnt FROM password_reset_requests WHERE email = ? AND requested_at >= DATE_SUB(NOW(), INTERVAL ? SECOND)');
+            $cdStmt->bind_param('si', $emailNorm, $cooldownSec);
+            $cdStmt->execute();
+            if ((int)$cdStmt->get_result()->fetch_assoc()['cnt'] >= 1) {
+                return ['ip_limited' => false, 'account_limited' => true, 'reason' => 'account_cooldown'];
+            }
+
+            $acctStmt = $conn->prepare('SELECT COUNT(*) AS cnt FROM password_reset_requests WHERE email = ? AND requested_at >= DATE_SUB(NOW(), INTERVAL 1 HOUR)');
+            $acctStmt->bind_param('s', $emailNorm);
+            $acctStmt->execute();
+            if ((int)$acctStmt->get_result()->fetch_assoc()['cnt'] >= $maxPerAccount) {
+                return ['ip_limited' => false, 'account_limited' => true, 'reason' => 'account_hourly_limit'];
+            }
+        }
+
+        return ['ip_limited' => false, 'account_limited' => false, 'reason' => null];
+    } catch (\Throwable $e) {
+        logAppError('RESET_RATE_LIMIT_FAIL_CLOSED', $e->getMessage());
+        throw new RateLimitUnavailableException('Password reset rate-limit check failed.', 0, $e);
+    }
+}
+
+/** Record a password reset request and safely prune expired tokens/requests */
+function recordPasswordResetRequest(mysqli $conn, string $email, string $ip): void {
+    try {
+        $emailNorm = strtolower(trim($email));
+        $stmt = $conn->prepare('INSERT INTO password_reset_requests (email, ip_address) VALUES (?, ?)');
+        $stmt->bind_param('ss', $emailNorm, $ip);
+        $stmt->execute();
+    } catch (\Throwable $e) {
+        logAppError('RESET_RECORD_FAIL_CLOSED', $e->getMessage());
+        throw new RateLimitUnavailableException('Unable to record password reset request.', 0, $e);
+    }
+
+    try {
+        $conn->query('DELETE FROM password_reset_requests WHERE requested_at < DATE_SUB(NOW(), INTERVAL 24 HOUR)');
+        $conn->query('UPDATE users SET reset_token = NULL, reset_expires = NULL WHERE reset_expires IS NOT NULL AND reset_expires < NOW()');
+    } catch (\Throwable $e) {
+        logAppError('RESET_PRUNE', $e->getMessage());
+    }
+}
+
+/**
+ * Check public tracking IP rate limits (fails closed on DB error).
+ * Returns true if the IP is currently throttled.
+ */
+function isTrackingRateLimited(mysqli $conn, string $ip): bool {
+    $maxInvalid = max(1, (int)getAppConfig('TRACK_MAX_INVALID', 10));
+    $maxTotal = max(1, (int)getAppConfig('TRACK_MAX_TOTAL', 30));
+    $windowSeconds = max(60, (int)getAppConfig('TRACK_WINDOW_SECONDS', 900));
+
+    try {
+        $invStmt = $conn->prepare('SELECT COUNT(*) AS cnt FROM tracking_rate_limits WHERE ip_address = ? AND was_valid = 0 AND attempted_at >= DATE_SUB(NOW(), INTERVAL ? SECOND)');
+        $invStmt->bind_param('si', $ip, $windowSeconds);
+        $invStmt->execute();
+        if ((int)$invStmt->get_result()->fetch_assoc()['cnt'] >= $maxInvalid) {
+            return true;
+        }
+
+        $totStmt = $conn->prepare('SELECT COUNT(*) AS cnt FROM tracking_rate_limits WHERE ip_address = ? AND attempted_at >= DATE_SUB(NOW(), INTERVAL ? SECOND)');
+        $totStmt->bind_param('si', $ip, $windowSeconds);
+        $totStmt->execute();
+        return (int)$totStmt->get_result()->fetch_assoc()['cnt'] >= $maxTotal;
+    } catch (\Throwable $e) {
+        logAppError('TRACK_RATE_LIMIT_FAIL_CLOSED', $e->getMessage());
+        throw new RateLimitUnavailableException('Tracking rate-limit check failed.', 0, $e);
+    }
+}
+
+/** Record a public tracking lookup attempt (fails closed on DB error) */
+function recordTrackingAttempt(mysqli $conn, string $ip, bool $wasValid): void {
+    try {
+        $flag = $wasValid ? 1 : 0;
+        $stmt = $conn->prepare('INSERT INTO tracking_rate_limits (ip_address, was_valid) VALUES (?, ?)');
+        $stmt->bind_param('si', $ip, $flag);
+        $stmt->execute();
+    } catch (\Throwable $e) {
+        logAppError('TRACK_RECORD_FAIL_CLOSED', $e->getMessage());
+        throw new RateLimitUnavailableException('Unable to record tracking attempt.', 0, $e);
+    }
+
+    try {
+        $conn->query('DELETE FROM tracking_rate_limits WHERE attempted_at < DATE_SUB(NOW(), INTERVAL 24 HOUR)');
+    } catch (\Throwable $e) {
+        logAppError('TRACK_PRUNE', $e->getMessage());
     }
 }
 
@@ -375,7 +560,7 @@ function csrfCheck(): bool {
         http_response_code(403);
         echo '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">'
             . '<title>Security Error - SWSC Complaint Portal</title>'
-            . '<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet"></head>'
+            . '<link href="' . e(CDN_BOOTSTRAP_CSS_URL) . '" rel="stylesheet" integrity="' . e(CDN_BOOTSTRAP_CSS_SRI) . '" crossorigin="anonymous"></head>'
             . '<body class="bg-light"><div class="container mt-5"><div class="alert alert-danger shadow-sm">'
             . '<h5 class="alert-heading">Invalid Security Token</h5>'
             . '<p class="mb-0">Your request could not be verified. Please go back, reload the page, and try again.</p>'
@@ -390,8 +575,8 @@ function csrfCheck(): bool {
 // ============================================================
 
 /**
- * Generate a cryptographically random, non-sequential Tracking ID (e.g. CMP-4F8A2B1C).
- * Prevents sequential enumeration while preserving backward compatibility with legacy CMP-001 IDs.
+ * Generate a human-readable Reference ID (e.g. CMP-4F8A2B1C).
+ * Note: Reference IDs are for communication only; public tracking requires the 128-bit tracking_token.
  */
 function generateTrackingId(mysqli $conn): string {
     for ($i = 0; $i < 10; $i++) {
@@ -406,7 +591,7 @@ function generateTrackingId(mysqli $conn): string {
     return 'CMP-' . strtoupper(bin2hex(random_bytes(6)));
 }
 
-/** Generate a 32-character random public tracking token */
+/** Generate a 128-bit (32 hex chars) cryptographically random private public-tracking token */
 function generateTrackingToken(): string {
     return bin2hex(random_bytes(16));
 }
@@ -624,7 +809,6 @@ function handleImageUpload(string $fileKey): array {
     }
 
     $originalName = basename((string)($file['name'] ?? ''));
-    // Reject suspicious double-extension executable filenames (e.g. shell.php.jpg)
     if (preg_match('/\.(php\d?|phtml|phar|pl|py|cgi|sh|exe|bat|cmd|asp|aspx|jsp|html?|js|svg)\./i', $originalName)) {
         return ['status' => 'error', 'path' => null, 'error' => 'Disallowed filename pattern detected. Please rename the image and try again.'];
     }
@@ -913,23 +1097,27 @@ function sendWelcomeEmail(string $email, string $fullName): bool {
     $subject = 'Welcome to SWSC Complaint Portal';
     $bodyHtml = "<p>Dear <strong>" . e($fullName) . "</strong>,</p>
         <p>Your account has been created successfully on the SWSC Complaint Portal.</p>
-        <p>You can now login and submit complaints about classroom, Wi-Fi, faculty, examination or any other college-related issues. Every complaint receives a <strong>Tracking ID</strong> so you can follow its progress.</p>";
+        <p>You can now login and submit complaints about classroom, Wi-Fi, faculty, examination or any other college-related issues. Every complaint receives a <strong>Reference ID</strong> and a private <strong>Tracking Token</strong> so you can securely check its progress.</p>";
     $body = emailTemplate('Welcome to SWSC Complaint Portal', 'Thanks for registering.', $bodyHtml, 'Login to Your Account', getBaseUrl() . '/login.php');
     return sendEmail($email, $subject, $body);
 }
 
-function notifyUserNewComplaint(string $email, string $fullName, string $trackingId, string $title, string $priority, string $category): bool {
+function notifyUserNewComplaint(string $email, string $fullName, string $trackingId, string $title, string $priority, string $category, string $trackingToken = ''): bool {
     $subject = "Complaint Received - $trackingId";
+    $tokenRow = $trackingToken !== ''
+        ? "<tr><td style='padding:4px 12px 4px 0;color:#666;'>Private Tracking Token</td><td style='padding:4px 0;'><code>" . e($trackingToken) . "</code></td></tr>"
+        : '';
     $bodyHtml = "<p>Dear <strong>" . e($fullName) . "</strong>,</p>
-        <p>Your complaint has been submitted successfully. Please keep your <strong>Tracking ID</strong> safe &mdash; you will need it to check the status.</p>
+        <p>Your complaint has been submitted successfully. Keep your <strong>Private Tracking Token</strong> confidential &mdash; it is required to check status on the public tracking page (the short Reference ID alone cannot be used for public lookup).</p>
         <table style='font-size:14px;'>
-            <tr><td style='padding:4px 12px 4px 0;color:#666;'>Tracking ID</td><td style='padding:4px 0;'><strong>" . e($trackingId) . "</strong></td></tr>
+            <tr><td style='padding:4px 12px 4px 0;color:#666;'>Reference ID</td><td style='padding:4px 0;'><strong>" . e($trackingId) . "</strong></td></tr>
+            $tokenRow
             <tr><td style='padding:4px 12px 4px 0;color:#666;'>Title</td><td style='padding:4px 0;'>" . e($title) . "</td></tr>
             <tr><td style='padding:4px 12px 4px 0;color:#666;'>Category</td><td style='padding:4px 0;'>" . e($category) . "</td></tr>
             <tr><td style='padding:4px 12px 4px 0;color:#666;'>Priority</td><td style='padding:4px 0;'>" . e($priority) . "</td></tr>
             <tr><td style='padding:4px 12px 4px 0;color:#666;'>Status</td><td style='padding:4px 0;'>Pending</td></tr>
         </table>";
-    $body = emailTemplate('Complaint Received', 'Your complaint is now in the queue.', $bodyHtml, 'Track My Complaint', getBaseUrl() . '/track.php');
+    $body = emailTemplate('Complaint Received', 'Your complaint is now in the queue.', $bodyHtml, 'Open Tracking Page', getBaseUrl() . '/track.php');
     return sendEmail($email, $subject, $body);
 }
 
@@ -939,15 +1127,15 @@ function notifyUserComplaintUpdated(string $email, string $fullName, string $tra
     $bodyHtml = "<p>Dear <strong>" . e($fullName) . "</strong>,</p>
         <p>Your complaint <strong>" . e($trackingId) . "</strong> &mdash; &ldquo;" . e($title) . "&rdquo; has been updated by you.</p>
         <p>The changes are saved and the complaint remains $pendingPill until an admin reviews it.</p>
-        <p>You can view the latest details anytime using your Tracking ID.</p>";
-    $body = emailTemplate('Complaint Updated', 'Your complaint details have been changed.', $bodyHtml, 'Track My Complaint', getBaseUrl() . '/track.php');
+        <p>You can view the latest details anytime by logging in or entering your Private Tracking Token on the tracking page.</p>";
+    $body = emailTemplate('Complaint Updated', 'Your complaint details have been changed.', $bodyHtml, 'Open Tracking Page', getBaseUrl() . '/track.php');
     return sendEmail($email, $subject, $body);
 }
 
 function notifyAdminNewComplaint(string $trackingId, string $title, string $priority): bool {
     $subject = "New Complaint Submitted - $trackingId";
     $bodyHtml = "<p>A new complaint has been submitted by a user.</p>
-        <p><strong>Tracking ID:</strong> " . e($trackingId) . "<br>
+        <p><strong>Reference ID:</strong> " . e($trackingId) . "<br>
         <strong>Title:</strong> " . e($title) . "<br>
         <strong>Priority:</strong> " . e($priority) . "</p>
         <p>Please login to the admin panel to review it.</p>";
@@ -962,8 +1150,8 @@ function notifyUserStatusChange(string $email, string $fullName, string $trackin
         <p><strong>Complaint:</strong> " . e($title) . "<br>
         <strong>New Status:</strong> <span style='color:#0d6efd;font-weight:bold;'>" . e($status) . "</span></p>" .
         ($remarks !== '' ? "<p><strong>Admin Remarks:</strong> " . nl2br(e($remarks)) . "</p>" : '') .
-        "<p>You can track the live progress any time using your Tracking ID.</p>";
-    $body = emailTemplate('Complaint Status Updated', 'Progress update on your complaint.', $bodyHtml, 'Track My Complaint', getBaseUrl() . '/track.php');
+        "<p>You can track live progress anytime by logging in or using your Private Tracking Token.</p>";
+    $body = emailTemplate('Complaint Status Updated', 'Progress update on your complaint.', $bodyHtml, 'Open Tracking Page', getBaseUrl() . '/track.php');
     return sendEmail($email, $subject, $body);
 }
 
@@ -972,7 +1160,17 @@ function notifyPasswordReset(string $email, string $fullName, string $token): bo
     $subject = 'Password Reset - SWSC Complaint Portal';
     $bodyHtml = "<p>Dear <strong>" . e($fullName) . "</strong>,</p>
         <p>We received a request to reset your password. Click the button below to choose a new password.</p>
-        <p>This link is valid for <strong>1 hour</strong>. If you did not request this, you can safely ignore this email.</p>";
+        <p>This link is valid for <strong>1 hour</strong> and can only be used once. Completing a reset will sign out all existing sessions.</p>";
     $body = emailTemplate('Password Reset Request', 'No changes until you reset it.', $bodyHtml, 'Reset Password', $resetLink);
+    return sendEmail($email, $subject, $body);
+}
+
+function notifyTeacherInvitation(string $email, string $fullName, string $token): bool {
+    $inviteLink = getBaseUrl() . '/accept_invite.php?token=' . urlencode($token);
+    $subject = 'Teacher Account Invitation - SWSC Complaint Portal';
+    $bodyHtml = "<p>Dear <strong>" . e($fullName) . "</strong>,</p>
+        <p>An administrator at Southwestern State College has invited you to activate a <strong>Teacher</strong> account on the SWSC Complaint Portal.</p>
+        <p>Click the button below to set your own password and activate your account. This invitation link is single-use and valid for <strong>24 hours</strong>.</p>";
+    $body = emailTemplate('Teacher Account Invitation', 'Set your password to activate your account.', $bodyHtml, 'Activate Teacher Account', $inviteLink);
     return sendEmail($email, $subject, $body);
 }

@@ -20,31 +20,43 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
 
     if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL) || $password === '') {
         $error = 'Invalid email or password.';
-    } elseif (isLoginRateLimited($conn, $email, $ip)) {
-        http_response_code(429);
-        $error = 'Too many failed login attempts. Please wait 15 minutes before trying again.';
     } else {
-        $stmt = $conn->prepare('SELECT user_id, full_name, email, password, role FROM users WHERE email = ? LIMIT 1');
-        $stmt->bind_param('s', $email);
-        $stmt->execute();
-        $result = $stmt->get_result();
+        try {
+            if (isLoginRateLimited($conn, $email, $ip)) {
+                http_response_code(429);
+                $error = 'Too many failed login attempts. Please wait 15 minutes before trying again.';
+            } else {
+                $stmt = $conn->prepare('SELECT user_id, full_name, email, password, role, session_version, is_active FROM users WHERE email = ? LIMIT 1');
+                $stmt->bind_param('s', $email);
+                $stmt->execute();
+                $result = $stmt->get_result();
 
-        if ($result->num_rows === 1) {
-            $user = $result->fetch_assoc();
-            if (verifyPassword($password, (string)$user['password'], (int)$user['user_id'], $conn)) {
-                clearFailedLogins($conn, $email, $ip);
-                session_regenerate_id(true);
-                $_SESSION['user_id'] = (int)$user['user_id'];
-                $_SESSION['full_name'] = (string)$user['full_name'];
-                $_SESSION['role'] = (string)$user['role'];
-                $_SESSION['email'] = (string)$user['email'];
-                $_SESSION['last_activity'] = time();
-                $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
-                redirectByRole((string)$user['role']);
+                $authenticated = false;
+                if ($result->num_rows === 1) {
+                    $user = $result->fetch_assoc();
+                    if ((int)$user['is_active'] === 1 && verifyPassword($password, (string)$user['password'], (int)$user['user_id'], $conn)) {
+                        $authenticated = true;
+                        clearFailedLogins($conn, $email, $ip);
+                        session_regenerate_id(true);
+                        $_SESSION['user_id'] = (int)$user['user_id'];
+                        $_SESSION['full_name'] = (string)$user['full_name'];
+                        $_SESSION['role'] = (string)$user['role'];
+                        $_SESSION['email'] = (string)$user['email'];
+                        $_SESSION['session_version'] = (int)$user['session_version'];
+                        $_SESSION['last_activity'] = time();
+                        $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+                        redirectByRole((string)$user['role']);
+                    }
+                }
+                if (!$authenticated) {
+                    recordFailedLogin($conn, $email, $ip);
+                    $error = 'Invalid email or password.';
+                }
             }
+        } catch (RateLimitUnavailableException $e) {
+            http_response_code(503);
+            $error = 'Authentication is temporarily unavailable. Please try again shortly.';
         }
-        recordFailedLogin($conn, $email, $ip);
-        $error = 'Invalid email or password.';
     }
 }
 ?>
@@ -54,11 +66,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title><?php echo e($pageTitle); ?></title>
-    <link rel="icon" type="image/svg+xml" href="favicon.svg">
-    <link rel="alternate icon" href="favicon.ico">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css">
-    <link rel="stylesheet" href="css/style.css">
+    <?php echo renderHeadAssets(''); ?>
 </head>
 <body class="auth-bg">
 <div class="container">
@@ -89,6 +97,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     </div>
   </div>
 </div>
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+<?php echo renderFooterScripts(''); ?>
 </body>
 </html>

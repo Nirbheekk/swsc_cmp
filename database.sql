@@ -10,15 +10,18 @@ USE swsc_cmp_db;
 
 -- ---------- USERS ----------
 CREATE TABLE IF NOT EXISTS users (
-    user_id        INT AUTO_INCREMENT PRIMARY KEY,
-    full_name      VARCHAR(100)  NOT NULL,
-    email          VARCHAR(100)  NOT NULL UNIQUE,
-    password       VARCHAR(255)  NOT NULL,               -- bcrypt hash
-    phone          VARCHAR(20)   DEFAULT NULL,
-    role           ENUM('admin','student','teacher') NOT NULL DEFAULT 'student',
-    reset_token    VARCHAR(64)   DEFAULT NULL,           -- SHA-256 hash of reset token
-    reset_expires  DATETIME      DEFAULT NULL,
-    created_at     TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
+    user_id          INT AUTO_INCREMENT PRIMARY KEY,
+    full_name        VARCHAR(100)  NOT NULL,
+    email            VARCHAR(100)  NOT NULL UNIQUE,
+    password         VARCHAR(255)  NOT NULL,               -- bcrypt hash
+    phone            VARCHAR(20)   DEFAULT NULL,
+    role             ENUM('admin','student','teacher') NOT NULL DEFAULT 'student',
+    reset_token      VARCHAR(64)   DEFAULT NULL,           -- SHA-256 hash of reset token
+    reset_expires    DATETIME      DEFAULT NULL,
+    session_version  INT UNSIGNED  NOT NULL DEFAULT 1,     -- incremented on password reset / revoke
+    is_active        TINYINT(1)    NOT NULL DEFAULT 1,
+    anonymized_at    DATETIME      DEFAULT NULL,
+    created_at       TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
     KEY idx_users_role (role),
     KEY idx_users_reset_token (reset_token)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -36,7 +39,7 @@ CREATE TABLE IF NOT EXISTS complaints (
     complaint_id        INT AUTO_INCREMENT PRIMARY KEY,
     tracking_id         VARCHAR(20)   NOT NULL UNIQUE,
     tracking_token      VARCHAR(32)   NOT NULL UNIQUE,
-    user_id             INT           NOT NULL,
+    user_id             INT           DEFAULT NULL,
     category_id         INT           NOT NULL,
     title               VARCHAR(200)  NOT NULL,
     description         TEXT          NOT NULL,
@@ -53,7 +56,7 @@ CREATE TABLE IF NOT EXISTS complaints (
     KEY idx_complaints_priority (priority),
     KEY idx_complaints_created_at (created_at),
     KEY idx_complaints_category (category_id),
-    FOREIGN KEY (user_id)     REFERENCES users(user_id)          ON DELETE CASCADE,
+    FOREIGN KEY (user_id)     REFERENCES users(user_id)          ON DELETE SET NULL,
     FOREIGN KEY (category_id) REFERENCES categories(category_id) ON DELETE RESTRICT
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -80,6 +83,42 @@ CREATE TABLE IF NOT EXISTS login_attempts (
     attempted_at  TIMESTAMP    DEFAULT CURRENT_TIMESTAMP,
     KEY idx_attempts_email_ip (email, ip_address, attempted_at),
     KEY idx_attempts_ip (ip_address, attempted_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------- TEACHER INVITATIONS (ADMIN-CONTROLLED) ----------
+CREATE TABLE IF NOT EXISTS teacher_invitations (
+    invite_id     INT AUTO_INCREMENT PRIMARY KEY,
+    full_name     VARCHAR(100) NOT NULL,
+    email         VARCHAR(100) NOT NULL,
+    phone         VARCHAR(20)  DEFAULT NULL,
+    token_hash    VARCHAR(64)  NOT NULL UNIQUE,
+    invited_by    INT          DEFAULT NULL,
+    expires_at    DATETIME     NOT NULL,
+    used_at       DATETIME     DEFAULT NULL,
+    created_at    TIMESTAMP    DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_invite_email (email),
+    KEY idx_invite_expires (expires_at),
+    FOREIGN KEY (invited_by) REFERENCES users(user_id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------- PASSWORD RESET REQUESTS (RATE LIMITING) ----------
+CREATE TABLE IF NOT EXISTS password_reset_requests (
+    request_id    INT AUTO_INCREMENT PRIMARY KEY,
+    email         VARCHAR(100) NOT NULL,
+    ip_address    VARCHAR(45)  NOT NULL,
+    requested_at  TIMESTAMP    DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_prr_email_time (email, requested_at),
+    KEY idx_prr_ip_time (ip_address, requested_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------- PUBLIC TRACKING RATE LIMITS ----------
+CREATE TABLE IF NOT EXISTS tracking_rate_limits (
+    attempt_id    INT AUTO_INCREMENT PRIMARY KEY,
+    ip_address    VARCHAR(45)  NOT NULL,
+    was_valid     TINYINT(1)   NOT NULL DEFAULT 0,
+    attempted_at  TIMESTAMP    DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_trl_ip_time (ip_address, attempted_at),
+    KEY idx_trl_ip_valid_time (ip_address, was_valid, attempted_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ============================================

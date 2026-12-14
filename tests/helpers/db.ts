@@ -122,6 +122,8 @@ export async function clearLoginAttempts(): Promise<void> {
   const conn = await getDbConnection();
   try {
     await conn.execute('DELETE FROM login_attempts');
+    await conn.execute('DELETE FROM password_reset_requests');
+    await conn.execute('DELETE FROM tracking_rate_limits');
   } finally {
     await conn.end();
   }

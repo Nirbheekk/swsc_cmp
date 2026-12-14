@@ -72,6 +72,7 @@ include __DIR__ . '/../includes/header.php';
 
 <div class="mt-4 d-flex flex-wrap gap-2">
   <a href="complaints.php" class="btn btn-dark"><i class="bi bi-list"></i> Manage All Complaints</a>
+  <a href="users.php" class="btn btn-outline-success" data-testid="admin-users-link"><i class="bi bi-people"></i> Manage Users &amp; Invite Teacher</a>
   <a href="mail_test.php" class="btn btn-outline-primary"><i class="bi bi-envelope"></i> Email Settings</a>
 </div>
 

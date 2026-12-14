@@ -8,29 +8,52 @@ $error = null;
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     csrfCheck();
     $email = strtolower(trim((string)($_POST['email'] ?? '')));
+    $ip = getClientIp();
     $genericInfo = 'If an account exists with that email, a password reset link has been sent.';
 
-    if (filter_var($email, FILTER_VALIDATE_EMAIL)) {
-        $stmt = $conn->prepare('SELECT user_id, full_name, email FROM users WHERE email = ? LIMIT 1');
-        $stmt->bind_param('s', $email);
-        $stmt->execute();
-        $result = $stmt->get_result();
-
-        if ($result->num_rows === 1) {
-            $user = $result->fetch_assoc();
-            $rawToken = bin2hex(random_bytes(32));
-            $tokenHash = hashResetToken($rawToken);
-
-            $update = $conn->prepare('UPDATE users SET reset_token = ?, reset_expires = DATE_ADD(NOW(), INTERVAL 1 HOUR) WHERE user_id = ?');
-            $uid = (int)$user['user_id'];
-            $update->bind_param('si', $tokenHash, $uid);
-            $update->execute();
-
-            notifyPasswordReset((string)$user['email'], (string)$user['full_name'], $rawToken);
-        }
-        $success = $genericInfo;
-    } else {
+    if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
         $error = 'Please enter a valid email address.';
+    } else {
+        try {
+            $limit = checkPasswordResetRateLimit($conn, $email, $ip);
+            if ($limit['ip_limited']) {
+                http_response_code(429);
+                logSecurityEvent('PASSWORD_RESET_IP_THROTTLED', 'IP=' . $ip);
+                $error = 'Too many password reset requests from your network. Please wait and try again later.';
+            } else {
+                // Record request against IP/email to prevent abuse regardless of account existence
+                recordPasswordResetRequest($conn, $email, $ip);
+
+                if ($limit['account_limited']) {
+                    // Return identical generic message to prevent account enumeration, while
+                    // preserving any active reset token and preventing uncontrolled email delivery.
+                    logSecurityEvent('PASSWORD_RESET_ACCOUNT_THROTTLED', 'Reason=' . (string)$limit['reason'] . ' IP=' . $ip);
+                    $success = $genericInfo;
+                } else {
+                    $stmt = $conn->prepare('SELECT user_id, full_name, email FROM users WHERE email = ? AND is_active = 1 LIMIT 1');
+                    $stmt->bind_param('s', $email);
+                    $stmt->execute();
+                    $result = $stmt->get_result();
+
+                    if ($result->num_rows === 1) {
+                        $user = $result->fetch_assoc();
+                        $rawToken = bin2hex(random_bytes(32));
+                        $tokenHash = hashResetToken($rawToken);
+
+                        $update = $conn->prepare('UPDATE users SET reset_token = ?, reset_expires = DATE_ADD(NOW(), INTERVAL 1 HOUR) WHERE user_id = ?');
+                        $uid = (int)$user['user_id'];
+                        $update->bind_param('si', $tokenHash, $uid);
+                        $update->execute();
+
+                        notifyPasswordReset((string)$user['email'], (string)$user['full_name'], $rawToken);
+                    }
+                    $success = $genericInfo;
+                }
+            }
+        } catch (RateLimitUnavailableException $e) {
+            http_response_code(503);
+            $error = 'Password reset is temporarily unavailable. Please try again shortly.';
+        }
     }
 }
 ?>
@@ -40,11 +63,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title><?php echo e($pageTitle); ?></title>
-    <link rel="icon" type="image/svg+xml" href="favicon.svg">
-    <link rel="alternate icon" href="favicon.ico">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css">
-    <link rel="stylesheet" href="css/style.css">
+    <?php echo renderHeadAssets(''); ?>
 </head>
 <body class="auth-bg">
 <div class="container">
@@ -67,6 +86,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     </div>
   </div>
 </div>
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+<?php echo renderFooterScripts(''); ?>
 </body>
 </html>

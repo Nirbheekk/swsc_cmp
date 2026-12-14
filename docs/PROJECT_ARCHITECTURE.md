@@ -13,24 +13,27 @@ The SWSC Complaint Management Portal is a server-rendered PHP 8 + MySQL/MariaDB 
 | Public | `index.php` | Public / Auth-aware | Landing page, feature overview, auth-aware navigation |
 | Public | `track.php` | Public | Public complaint tracking by Tracking ID or Tracking Token (privacy-filtered) |
 | Auth | `login.php` | Public | Email/password login, rate limiting, MD5-to-bcrypt auto-migration |
-| Auth | `register.php` | Public | Self-registration restricted strictly to `student` and `teacher` roles |
+| Auth | `register.php` | Public | Student-only self-registration (explicitly rejects teacher/admin roles) |
+| Auth | `accept_invite.php` | Public (Token-gated) | Single-use, 24-hour teacher account activation via admin-issued invite token |
 | Auth | `logout.php` | Authenticated (POST) | CSRF-validated session destruction and cookie expiration |
-| Auth | `forgot_password.php` | Public | Reset token issuance (SHA-256 hashed in DB, 1-hour expiry) |
-| Auth | `reset_password.php` | Public (Token-gated) | Password reset form with token validation and password policy enforcement |
-| Shared Owner | `complaint_detail.php` | Student / Teacher (Owner) | Full complaint detail, attached image, admin remarks, status history |
+| Auth | `forgot_password.php` | Public | Rate-limited reset token issuance (SHA-256 hashed in DB, 1-hour expiry, IP/account throttling) |
+| Auth | `reset_password.php` | Public (Token-gated) | Password reset form with token validation, password policy, and `session_version` invalidation |
+| Shared Owner | `complaint_detail.php` | Student / Teacher (Owner) | Full complaint detail, private tracking token, attached image, admin remarks, status history |
 | Shared Owner | `edit_complaint.php` | Student / Teacher (Owner) | Edit `Pending` complaints and safely replace attached images |
 | Shared Owner | `delete_complaint.php` | Student / Teacher (Owner, POST) | Delete `Pending` complaints and clean up stored uploads |
 | Student | `student/dashboard.php` | Student | Aggregated student complaint metrics and quick links |
-| Student | `student/complaint.php` | Student | Submit new complaint (PRG pattern, image upload, email alerts) |
+| Student | `student/complaint.php` | Student | Submit new complaint (PRG pattern, reference ID + private tracking token, image upload, email alerts) |
 | Student | `student/view.php` | Student | Paginated list of student's own complaints |
 | Teacher | `teacher/dashboard.php` | Teacher | Aggregated teacher complaint metrics and quick links |
-| Teacher | `teacher/complaint.php` | Teacher | Submit new teacher complaint (PRG pattern, image upload, email alerts) |
+| Teacher | `teacher/complaint.php` | Teacher | Submit new teacher complaint (PRG pattern, reference ID + private tracking token, image upload, email alerts) |
 | Teacher | `teacher/view.php` | Teacher | Paginated list of teacher's own complaints |
 | Admin | `admin/dashboard.php` | Admin | Institution-wide KPIs and 10 most recent complaints |
+| Admin | `admin/users.php` | Admin | Invite teachers (single-use hashed token), admin password reset + session revocation, safe user anonymization |
 | Admin | `admin/complaints.php` | Admin | Paginated, filterable complaint management console |
 | Admin | `admin/view_complaint.php` | Admin | Full complaint review, transactional status updates, remarks, and history |
 | Admin | `admin/export.php` | Admin (POST) | CSRF-protected, formula-sanitized CSV report export |
 | Admin | `admin/mail_test.php` | Admin | Masked SMTP configuration inspection, live test send, and error log viewer |
+| Assets | `js/app.js`, `css/style.css` | Public | External CSP-compliant delete/action confirmations, copy-to-clipboard, and responsive styling |
 
 ---
 

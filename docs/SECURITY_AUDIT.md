@@ -31,6 +31,20 @@ A full application security audit was conducted across authentication, authoriza
 
 ---
 
+## 2B. Round-2 Security Remediation Findings (REM-01 – REM-07)
+
+| ID | Severity | Vulnerability | Affected Files | Remediation Applied | Verification |
+|---|---|---|---|---|---|
+| REM-01 | Critical | Public visitors could self-register as `teacher` via `register.php` | `register.php`, `admin/users.php`, `accept_invite.php`, `includes/db.php` | Restricted `register.php` strictly to `student` (rejects crafted `teacher`/`admin` POST with HTTP 400); added admin-only single-use SHA-256 hashed 24-hour teacher invitation workflow (`teacher_invitations`) | `tests/auth/registration.spec.ts` |
+| REM-02 | Critical | Short 32-bit `tracking_id` (`CMP-XXXXXXXX`) allowed unauthenticated public complaint lookup; no tracking rate limit | `track.php`, `student/complaint.php`, `teacher/complaint.php`, `complaint_detail.php`, `includes/db.php` | Separated Reference ID from 128-bit Private Tracking Token; `track.php` now requires POST + CSRF + 32-char `tracking_token` only, emits `no-store`/`no-referrer`, and enforces IP throttling (`tracking_rate_limits`) | `tests/public/tracking.spec.ts` |
+| REM-03 | High | `forgot_password.php` lacked cooldown, account, and IP rate limiting (email flooding & token-overwrite DoS) | `forgot_password.php`, `includes/db.php`, `migrations/003_security_remediation.sql` | Added `password_reset_requests` throttling (60s cooldown, 5/hr per account, 15/hr per IP), preserved active tokens on cooldown, returned identical generic responses to prevent enumeration | `tests/auth/password-reset.spec.ts` |
+| REM-04 | High | Password reset did not invalidate previously authenticated sessions | `reset_password.php`, `login.php`, `admin/users.php`, `includes/db.php` | Added `users.session_version` validated on every authenticated request; incremented on user password reset, admin reset, and anonymization, immediately invalidating old sessions | `tests/auth/password-reset.spec.ts` |
+| REM-05 | High | `isLoginRateLimited()` silently returned `false` (failed open) on database errors | `includes/db.php`, `login.php`, `forgot_password.php`, `track.php` | Converted all security rate limiters (`login_attempts`, `password_reset_requests`, `tracking_rate_limits`) to fail closed by throwing `RateLimitUnavailableException` (HTTP 503); isolated non-blocking pruning | `tests/unit/security_unit_tests.php` (22/22 PASS) |
+| REM-06 | Medium | CSP permitted `'unsafe-inline'` for scripts/styles; CDN tags lacked Subresource Integrity | `includes/db.php`, `js/app.js`, `css/style.css`, all HTML templates | Moved all inline handlers/styles to `js/app.js` and `css/style.css`, removed `'unsafe-inline'` from `script-src` and `style-src`, pinned Bootstrap 5.3.0 & Icons 1.10.0 with verified SHA-384 `integrity` + `crossorigin="anonymous"` | `tests/security/authorization.spec.ts` (0 CSP violations, 0 console errors) |
+| REM-07 | High | Fresh `database.sql` used `ON DELETE CASCADE` on `complaints.user_id`, risking audit history loss if a user was deleted | `database.sql`, `migrations/003_security_remediation.sql`, `admin/users.php` | Aligned schema to `ON DELETE SET NULL` on `complaints.user_id`; added safe admin user deactivation & anonymization (`is_active`, `anonymized_at`) preserving complaints and status history | `tests/auth/password-reset.spec.ts` + migration clone verification |
+
+---
+
 ## 3. Role-Based Authorization & IDOR Verification
 
 - **Admin**: Confirmed exclusive access to `/admin/*`; blocked from student/teacher submission dashboards; verified non-admins cannot export CSV or view mail settings.

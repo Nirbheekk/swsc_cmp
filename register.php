@@ -11,57 +11,64 @@ $showLoginHint = false;
 
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     csrfCheck();
-    $name = trim((string)($_POST['full_name'] ?? ''));
-    $email = strtolower(trim((string)($_POST['email'] ?? '')));
-    $phone = trim((string)($_POST['phone'] ?? ''));
-    $roleInput = (string)($_POST['role'] ?? 'student');
-    $password = (string)($_POST['password'] ?? '');
 
-    // Strictly restrict self-registration to student or teacher roles (never trust admin from client)
-    $role = ($roleInput === 'teacher') ? 'teacher' : 'student';
-
-    $pwError = validatePasswordStrength($password);
-
-    if ($name === '' || mb_strlen($name) < 2 || mb_strlen($name) > 100) {
-        $error = 'Please enter your full name (2 to 100 characters).';
-    } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($email) > 100) {
-        $error = 'Please enter a valid email address.';
-    } elseif ($phone === '' || strlen($phone) > 20 || !preg_match('/^[0-9+\-\s()]{6,20}$/', $phone)) {
-        $error = 'Please enter a valid phone number.';
-    } elseif ($pwError !== null) {
-        $error = $pwError;
+    // Public self-registration strictly creates student accounts only.
+    // Explicitly reject any crafted POST attempting to supply teacher/admin role.
+    if (isset($_POST['role']) && strtolower(trim((string)$_POST['role'])) !== 'student') {
+        http_response_code(400);
+        logSecurityEvent('REGISTER_ROLE_TAMPER', 'Blocked public registration attempt with non-student role from IP ' . getClientIp());
+        $error = 'Public registration is restricted to student accounts only. Teacher accounts are provisioned by administrators.';
     } else {
-        $check = $conn->prepare('SELECT user_id FROM users WHERE email = ? LIMIT 1');
-        $check->bind_param('s', $email);
-        $check->execute();
-        if ($check->get_result()->num_rows > 0) {
-            $error = 'Registration could not be completed with this email address.';
-            $showLoginHint = true;
+        $name = trim((string)($_POST['full_name'] ?? ''));
+        $email = strtolower(trim((string)($_POST['email'] ?? '')));
+        $phone = trim((string)($_POST['phone'] ?? ''));
+        $role = 'student';
+        $password = (string)($_POST['password'] ?? '');
+
+        $pwError = validatePasswordStrength($password);
+
+        if ($name === '' || mb_strlen($name) < 2 || mb_strlen($name) > 100) {
+            $error = 'Please enter your full name (2 to 100 characters).';
+        } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL) || strlen($email) > 100) {
+            $error = 'Please enter a valid email address.';
+        } elseif ($phone === '' || strlen($phone) > 20 || !preg_match('/^[0-9+\-\s()]{6,20}$/', $phone)) {
+            $error = 'Please enter a valid phone number.';
+        } elseif ($pwError !== null) {
+            $error = $pwError;
         } else {
-            try {
-                $hashed = hashPassword($password);
-                $stmt = $conn->prepare('INSERT INTO users (full_name, email, password, phone, role) VALUES (?, ?, ?, ?, ?)');
-                $stmt->bind_param('sssss', $name, $email, $hashed, $phone, $role);
-                $stmt->execute();
-                $newId = (int)$stmt->insert_id;
+            $check = $conn->prepare('SELECT user_id FROM users WHERE email = ? LIMIT 1');
+            $check->bind_param('s', $email);
+            $check->execute();
+            if ($check->get_result()->num_rows > 0) {
+                $error = 'Registration could not be completed with this email address.';
+                $showLoginHint = true;
+            } else {
+                try {
+                    $hashed = hashPassword($password);
+                    $stmt = $conn->prepare("INSERT INTO users (full_name, email, password, phone, role, session_version, is_active) VALUES (?, ?, ?, ?, 'student', 1, 1)");
+                    $stmt->bind_param('ssss', $name, $email, $hashed, $phone);
+                    $stmt->execute();
+                    $newId = (int)$stmt->insert_id;
 
-                sendWelcomeEmail($email, $name);
+                    sendWelcomeEmail($email, $name);
 
-                session_regenerate_id(true);
-                $_SESSION['user_id'] = $newId;
-                $_SESSION['full_name'] = $name;
-                $_SESSION['role'] = $role;
-                $_SESSION['email'] = $email;
-                $_SESSION['last_activity'] = time();
-                $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
-                redirectByRole($role);
-            } catch (\mysqli_sql_exception $e) {
-                logAppError('REGISTER_USER', $e->getMessage());
-                if ($e->getCode() === 1062) {
-                    $error = 'Registration could not be completed with this email address.';
-                    $showLoginHint = true;
-                } else {
-                    $error = 'Unable to create your account right now. Please try again later.';
+                    session_regenerate_id(true);
+                    $_SESSION['user_id'] = $newId;
+                    $_SESSION['full_name'] = $name;
+                    $_SESSION['role'] = $role;
+                    $_SESSION['email'] = $email;
+                    $_SESSION['session_version'] = 1;
+                    $_SESSION['last_activity'] = time();
+                    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+                    redirectByRole($role);
+                } catch (\mysqli_sql_exception $e) {
+                    logAppError('REGISTER_USER', $e->getMessage());
+                    if ($e->getCode() === 1062) {
+                        $error = 'Registration could not be completed with this email address.';
+                        $showLoginHint = true;
+                    } else {
+                        $error = 'Unable to create your account right now. Please try again later.';
+                    }
                 }
             }
         }
@@ -74,18 +81,15 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title><?php echo e($pageTitle); ?></title>
-    <link rel="icon" type="image/svg+xml" href="favicon.svg">
-    <link rel="alternate icon" href="favicon.ico">
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css">
-    <link rel="stylesheet" href="css/style.css">
+    <?php echo renderHeadAssets(''); ?>
 </head>
 <body class="auth-bg">
 <div class="container">
   <div class="row justify-content-center">
     <div class="col-12 col-sm-10 col-md-7 col-lg-6">
       <div class="card p-4 shadow">
-        <h3 class="text-center text-primary"><i class="bi bi-person-plus"></i> Create Account</h3>
+        <h3 class="text-center text-primary"><i class="bi bi-person-plus"></i> Student Registration</h3>
+        <p class="text-center text-muted small mb-3">Create a student account to submit and track complaints. Faculty and teacher accounts are provisioned by college administrators.</p>
         <?php if ($error !== null): ?>
           <div class="alert alert-danger" role="alert" data-testid="register-error">
             <?php echo e($error); ?>
@@ -109,24 +113,17 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             <input id="reg-phone" type="text" name="phone" class="form-control" value="<?php echo e($_POST['phone'] ?? ''); ?>" required maxlength="20" placeholder="e.g. 9841000000">
           </div>
           <div class="mb-3">
-            <label for="reg-role" class="form-label">I am a</label>
-            <select id="reg-role" name="role" class="form-select" required>
-              <option value="student" <?php echo (($_POST['role'] ?? 'student') === 'student') ? 'selected' : ''; ?>>Student</option>
-              <option value="teacher" <?php echo (($_POST['role'] ?? '') === 'teacher') ? 'selected' : ''; ?>>Teacher</option>
-            </select>
-          </div>
-          <div class="mb-3">
             <label for="reg-password" class="form-label">Password</label>
             <input id="reg-password" type="password" name="password" class="form-control" required minlength="8" autocomplete="new-password">
             <small class="text-muted">Minimum 8 characters, including at least one letter and one number.</small>
           </div>
-          <button type="submit" class="btn btn-primary w-100" data-testid="register-submit">Register</button>
+          <button type="submit" class="btn btn-primary w-100" data-testid="register-submit">Register as Student</button>
         </form>
         <p class="text-center mt-3 mb-0">Already have an account? <a href="login.php">Login</a></p>
       </div>
     </div>
   </div>
 </div>
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+<?php echo renderFooterScripts(''); ?>
 </body>
 </html>

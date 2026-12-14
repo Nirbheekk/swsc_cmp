@@ -91,6 +91,20 @@ html, body {
     overflow-wrap: break-word;
 }
 
+.config-key-col {
+    width: 220px;
+}
+
+.mail-log-pre {
+    max-height: 300px;
+    overflow: auto;
+}
+
+.token-code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    word-break: break-all;
+}
+
 @media (max-width: 576px) {
     .hero-bg {
         padding: 48px 0;

@@ -1,34 +1,62 @@
-# Production Deployment Checklist — SWSC Complaint Management Portal
+# Deployment Checklist — SWSC Complaint Management Portal
 
-## 1. Immediate Credential & Secret Hygiene
-- [ ] **Rotate the Gmail App Password** previously stored in local `includes/mail_config.php`.
-- [ ] **Change the default admin password** (`admin@swsc.edu.np` / `admin123`) immediately upon first login.
-- [ ] Configure production secrets via Apache/OS environment variables (`SWSC_DB_*`, `SWSC_MAIL_*`, `SWSC_BASE_URL`) rather than storing plaintext files in the web root.
-- [ ] Confirm `includes/mail_config.php`, `.env`, `logs/*.log`, and `node_modules/` are never committed to Git.
+This guide separates **Local Development**, **Staging**, and **Production** setup requirements.
 
-## 2. Database Preparation
-- [ ] Back up the existing production database (`mysqldump`) to an off-server location.
-- [ ] Create a dedicated least-privilege MySQL user (`SELECT, INSERT, UPDATE, DELETE` on `swsc_cmp_db` only — do not use `root` in production).
-- [ ] Apply `migrations/001_audit_hardening.sql` (for existing databases) or import `database.sql` (for fresh installs).
-- [ ] Verify all tables (`users`, `categories`, `complaints`, `complaint_status_history`, `login_attempts`) and indexes exist.
+---
 
-## 3. Web Server, HTTPS & PHP Hardening
-- [ ] Enable HTTPS with a valid TLS certificate and redirect all HTTP traffic to HTTPS (enables automatic `Secure` session cookies and `Strict-Transport-Security` header).
-- [ ] Ensure `AllowOverride All` (or equivalent VirtualHost directives) enforces `.htaccess` rules in root, `includes/`, `logs/`, `migrations/`, and `uploads/`.
-- [ ] Verify HTTP 403/404 responses for direct requests to `/includes/db.php`, `/includes/mail_config.php`, `/logs/mail_errors.log`, `/.git/HEAD`, `/database.sql`, and `/migrations/`.
-- [ ] Set production `php.ini` flags:
+## 1. Local Development (XAMPP)
+
+1. Place repository under `C:\xampp\htdocs\swsc_cmp` and start Apache + MariaDB in XAMPP Control Panel.
+2. Confirm `AllowOverride All` is active on `C:/xampp/htdocs` in `httpd.conf`.
+3. Import `database.sql` for a fresh database, or back up `swsc_cmp_db` and run migrations `001`, `002`, and `003` in order.
+4. Copy `includes/mail_config.example.php` to `includes/mail_config.php` for local dev SMTP testing, OR set `SWSC_MAIL_MODE=log` to capture emails locally in `logs/test_emails.jsonl`.
+5. Run validation:
+   - PHP lint (`php -l`) across all `.php` files
+   - PHP security unit tests: `& "C:\xampp\php\php.exe" tests\unit\security_unit_tests.php`
+   - Playwright suite: `npm.cmd test`
+
+---
+
+## 2. Staging Deployment
+
+1. **Rotate Credentials First**: Revoke the previously exposed Gmail App Password in Google Account Security and issue a fresh staging credential.
+2. **Environment Variables** (set in Apache VirtualHost `SetEnv` / systemd / container env — never commit secrets):
+   - `SWSC_DB_HOST`, `SWSC_DB_USER`, `SWSC_DB_PASS`, `SWSC_DB_NAME`
+   - `SWSC_MAIL_HOST`, `SWSC_MAIL_PORT`, `SWSC_MAIL_USERNAME`, `SWSC_MAIL_PASSWORD`, `SWSC_MAIL_ENCRYPTION`, `SWSC_MAIL_FROM`, `SWSC_MAIL_FROM_NAME`, `SWSC_MAIL_MODE=smtp`
+   - `SWSC_BASE_URL=https://staging.example.edu.np`
+   - `SWSC_ADMIN_EMAILS=staging-admin@example.edu.np`
+   - `SWSC_TIMEZONE=Asia/Kathmandu`
+3. **Database**: Back up existing staging DB, apply `001_audit_hardening.sql`, `002_enforce_tracking_token_not_null.sql`, and `003_security_remediation.sql` in order, and confirm row counts match.
+4. **Admin Account**: Change the initial `admin@swsc.edu.np` password (`admin123`) immediately.
+5. **End-to-End Staging Checks**:
+   - Confirm HTTPS + `Strict-Transport-Security` + `Secure` session cookies + strict CSP without `'unsafe-inline'`.
+   - Confirm HTTP 403/404 on `/includes/db.php`, `/includes/mail_config.php`, `/logs/mail_errors.log`, `/.git/HEAD`, `/database.sql`, `/migrations/`.
+   - Execute **Admin → Email Settings → Send Test Email** against an approved staging mailbox and confirm real SMTP delivery.
+   - Invite a test teacher via **Admin → Manage Users & Invite Teacher**, activate via `accept_invite.php`, submit a test complaint, and verify public tracking requires the 32-char Private Tracking Token.
+
+---
+
+## 3. Production Go-Live Checklist
+
+### Credentials & Access
+- [ ] Compromised local Gmail App Password revoked and replaced with dedicated production SMTP credentials via `SWSC_MAIL_*` env vars.
+- [ ] Default admin password (`admin123`) replaced with a unique high-entropy passphrase.
+- [ ] Dedicated least-privilege MySQL user created (`SELECT, INSERT, UPDATE, DELETE` on `swsc_cmp_db` only; no `root` user).
+- [ ] Development/test artifacts removed from production web root (`tests/`, `node_modules/`, `playwright-report/`, `test-results/`, `package*.json`, `playwright.config.ts`, `tsconfig.json`, `docs/`).
+
+### Server, TLS & PHP Hardening
+- [ ] Valid TLS certificate installed; HTTP permanently redirected (301) to HTTPS.
+- [ ] Apache `.htaccess` rules enforced (`AllowOverride All`) or ported directly to VirtualHost config.
+- [ ] Production `php.ini` hardened:
   - `display_errors = Off`
   - `log_errors = On`
   - `expose_php = Off`
   - `upload_max_filesize = 4M`
   - `post_max_size = 8M`
   - `date.timezone = Asia/Kathmandu`
-- [ ] Verify filesystem permissions: `uploads/` and `logs/` writable by the web server user, no execute permission on uploaded files.
-- [ ] Remove development/test artifacts (`tests/`, `node_modules/`, `playwright-report/`, `test-results/`) from the production deployment package.
+- [ ] `uploads/` and `logs/` writable only by web server user, with script execution disabled in `uploads/`.
 
-## 4. Post-Deployment Verification
-- [ ] Run `php -l` across all deployed PHP files.
-- [ ] Verify HTTPS response headers (`Content-Security-Policy`, `X-Frame-Options`, `X-Content-Type-Options`, `Strict-Transport-Security`, `Referrer-Policy`).
-- [ ] Log in as Admin → **Email Settings** → send a live test email and confirm inbox delivery.
-- [ ] Submit a test student complaint with an image, confirm Tracking ID lookup on `track.php` hides personal info, update status as Admin, export CSV, and confirm `logs/app_errors.log` remains empty.
-- [ ] Schedule automated daily MySQL backups and periodic log rotation for `logs/app_errors.log` and `logs/mail_errors.log`.
+### Operations & Backup
+- [ ] Automated daily encrypted MySQL backups (`mysqldump`) stored off-host and restore-tested.
+- [ ] Log rotation configured for `logs/app_errors.log`, `logs/mail_errors.log`, and `logs/security.log`.
+- [ ] Live SMTP delivery verified end-to-end (welcome, complaint received with private tracking token, status update, password reset, teacher invitation).

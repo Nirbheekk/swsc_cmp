@@ -77,7 +77,7 @@ include __DIR__ . '/../includes/header.php';
             <a href="../edit_complaint.php?id=<?php echo (int)$row['complaint_id']; ?>" class="btn btn-sm btn-warning mb-1">
               <i class="bi bi-pencil"></i> Edit
             </a>
-            <form method="POST" action="../delete_complaint.php" class="d-inline" onsubmit="return confirm('Are you sure you want to delete this complaint?')">
+            <form method="POST" action="../delete_complaint.php" class="d-inline" data-confirm="Are you sure you want to delete this complaint?">
               <?php echo csrfField(); ?>
               <input type="hidden" name="id" value="<?php echo (int)$row['complaint_id']; ?>">
               <button type="submit" class="btn btn-sm btn-danger mb-1"><i class="bi bi-trash"></i> Delete</button>

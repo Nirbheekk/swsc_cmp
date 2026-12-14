@@ -1,7 +1,9 @@
 import { test, expect } from '@playwright/test';
-import { clearCapturedEmails, executeSql, queryRows, readCapturedEmails } from '../helpers/db';
+import crypto from 'crypto';
+import { clearCapturedEmails, executeSql, queryRows, readCapturedEmails, TEST_USERS } from '../helpers/db';
+import { loginAs, logout } from '../helpers/auth';
 
-test.describe('Authentication - Registration', () => {
+test.describe('Authentication - Registration & Admin Teacher Provisioning', () => {
   test('opens homepage with valid branding, favicon, and navigation', async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(e.message));
@@ -19,20 +21,26 @@ test.describe('Authentication - Registration', () => {
     expect(errors).toEqual([]);
   });
 
-  test('registers a valid student, sends welcome email, and redirects to student dashboard', async ({ page }) => {
+  test('public registration form restricts self-registration to students only and sends welcome email', async ({ page }) => {
     clearCapturedEmails();
     const email = `new.student.${Date.now()}@test.swsc.local`;
 
     await page.goto('/register.php');
+    // Role selector must NOT exist on public registration
+    await expect(page.locator('select[name="role"]')).toHaveCount(0);
+
     await page.fill('input[name="full_name"]', 'New Student One');
     await page.fill('input[name="email"]', email);
     await page.fill('input[name="phone"]', '9841222333');
-    await page.selectOption('select[name="role"]', 'student');
     await page.fill('input[name="password"]', 'SecurePass1');
     await page.click('[data-testid="register-submit"]');
 
     await expect(page).toHaveURL(/student\/dashboard\.php/);
     await expect(page.locator('.dashboard-header')).toContainText('New Student One');
+
+    const rows = await queryRows('SELECT role FROM users WHERE email = ?', [email]);
+    expect(rows.length).toBe(1);
+    expect(rows[0].role).toBe('student');
 
     const emails = readCapturedEmails();
     expect(emails.some((m) => m.to.includes(email) && m.subject.includes('Welcome'))).toBeTruthy();
@@ -40,21 +48,27 @@ test.describe('Authentication - Registration', () => {
     await executeSql('DELETE FROM users WHERE email = ?', [email]);
   });
 
-  test('registers a valid teacher and redirects to teacher dashboard', async ({ page }) => {
-    const email = `new.teacher.${Date.now()}@test.swsc.local`;
-
+  test('blocks crafted POST requests attempting teacher or admin self-registration', async ({ page }) => {
     await page.goto('/register.php');
-    await page.fill('input[name="full_name"]', 'New Teacher One');
-    await page.fill('input[name="email"]', email);
-    await page.fill('input[name="phone"]', '9841444555');
-    await page.selectOption('select[name="role"]', 'teacher');
-    await page.fill('input[name="password"]', 'TeacherPass9');
-    await page.click('[data-testid="register-submit"]');
+    const csrf = await page.locator('input[name="csrf_token"]').inputValue();
 
-    await expect(page).toHaveURL(/teacher\/dashboard\.php/);
-    await expect(page.locator('.dashboard-header')).toContainText('New Teacher One');
+    for (const badRole of ['teacher', 'admin']) {
+      const email = `tamper.${badRole}.${Date.now()}@test.swsc.local`;
+      const resp = await page.request.post('/register.php', {
+        form: {
+          csrf_token: csrf,
+          full_name: `Tamper ${badRole}`,
+          email,
+          phone: '9841000222',
+          role: badRole,
+          password: 'ValidPass123',
+        },
+      });
+      expect(resp.status()).toBe(400);
 
-    await executeSql('DELETE FROM users WHERE email = ?', [email]);
+      const rows = await queryRows('SELECT user_id FROM users WHERE email = ?', [email]);
+      expect(rows.length).toBe(0);
+    }
   });
 
   test('blocks duplicate email registration without creating second user', async ({ page }) => {
@@ -62,7 +76,6 @@ test.describe('Authentication - Registration', () => {
     await page.fill('input[name="full_name"]', 'Duplicate Student');
     await page.fill('input[name="email"]', 'studenta@test.swsc.local');
     await page.fill('input[name="phone"]', '9841999999');
-    await page.selectOption('select[name="role"]', 'student');
     await page.fill('input[name="password"]', 'ValidPass123');
     await page.click('[data-testid="register-submit"]');
 
@@ -88,27 +101,56 @@ test.describe('Authentication - Registration', () => {
     await expect(page.locator('[data-testid="register-error"]')).toContainText('at least 8 characters');
   });
 
-  test('ignores tampered admin role during self-registration', async ({ page }) => {
-    const email = `tamper.role.${Date.now()}@test.swsc.local`;
-    await page.goto('/register.php');
-    const csrf = await page.locator('input[name="csrf_token"]').inputValue();
+  test('provisions teacher only via admin single-use hashed invitation and blocks non-admin access', async ({ page }) => {
+    // Non-admin (student) cannot access /admin/users.php or invite teachers
+    await loginAs(page, TEST_USERS.studentA.email, TEST_USERS.studentA.password);
+    await page.goto('/admin/users.php');
+    await expect(page).toHaveURL(/student\/dashboard\.php/);
+    await logout(page);
 
-    const resp = await page.request.post('/register.php', {
-      form: {
-        csrf_token: csrf,
-        full_name: 'Tamper Attempt',
-        email,
-        phone: '9841000222',
-        role: 'admin',
-        password: 'ValidPass123',
-      },
-    });
-    expect(resp.status()).toBeLessThan(400);
+    // Admin invites a new teacher
+    clearCapturedEmails();
+    const invitedEmail = `invited.teacher.${Date.now()}@test.swsc.local`;
+    await loginAs(page, TEST_USERS.admin.email, TEST_USERS.admin.password);
+    await page.goto('/admin/users.php');
+    await page.fill('[data-testid="invite-name-input"]', 'Invited Faculty Member');
+    await page.fill('[data-testid="invite-email-input"]', invitedEmail);
+    await page.fill('[data-testid="invite-phone-input"]', '9841777888');
+    await page.click('[data-testid="invite-teacher-btn"]');
+    await expect(page.locator('[data-testid="admin-users-success"]')).toContainText(invitedEmail);
+    await logout(page);
 
-    const rows = await queryRows('SELECT role FROM users WHERE email = ?', [email]);
-    expect(rows.length).toBe(1);
-    expect(rows[0].role).toBe('student');
+    // Extract single-use token from captured invitation email and verify DB stores only SHA-256 hash
+    const inviteMail = readCapturedEmails().find((m) => m.to.includes(invitedEmail) && m.subject.includes('Teacher Account Invitation'));
+    expect(inviteMail).toBeDefined();
+    const match = inviteMail!.html.match(/accept_invite\.php\?token=([a-f0-9]{64})/i);
+    expect(match).not.toBeNull();
+    const rawToken = match![1];
 
-    await executeSql('DELETE FROM users WHERE email = ?', [email]);
+    const invRow = await queryRows('SELECT token_hash, used_at FROM teacher_invitations WHERE email = ?', [invitedEmail]);
+    expect(invRow.length).toBe(1);
+    expect(invRow[0].token_hash).toBe(crypto.createHash('sha256').update(rawToken).digest('hex'));
+    expect(invRow[0].token_hash).not.toBe(rawToken);
+    expect(invRow[0].used_at).toBeNull();
+
+    // Teacher sets own password via accept_invite.php
+    await page.goto(`/accept_invite.php?token=${rawToken}`);
+    await page.fill('input[name="password"]', 'InvitedPass9');
+    await page.fill('input[name="password_confirm"]', 'InvitedPass9');
+    await page.click('[data-testid="invite-submit"]');
+    await expect(page.locator('[data-testid="invite-success"]')).toBeVisible();
+
+    // Token is strictly single-use
+    const reuseResp = await page.goto(`/accept_invite.php?token=${rawToken}`);
+    expect(reuseResp?.status()).toBe(400);
+    await expect(page.locator('[data-testid="invite-invalid"]')).toBeVisible();
+
+    // Invited teacher logs in and lands on teacher dashboard
+    await loginAs(page, invitedEmail, 'InvitedPass9');
+    await expect(page).toHaveURL(/teacher\/dashboard\.php/);
+    await logout(page);
+
+    await executeSql('DELETE FROM teacher_invitations WHERE email = ?', [invitedEmail]);
+    await executeSql('DELETE FROM users WHERE email = ?', [invitedEmail]);
   });
 });

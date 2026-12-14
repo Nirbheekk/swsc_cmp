@@ -37,7 +37,7 @@ export function createOversizedPngBuffer(): Buffer {
   return Buffer.concat([validHeader, padding]);
 }
 
-export async function submitComplaint(
+export async function submitComplaintWithToken(
   page: Page,
   role: 'student' | 'teacher',
   data: {
@@ -47,7 +47,7 @@ export async function submitComplaint(
     anonymous?: boolean;
     file?: { name: string; mimeType: string; buffer: Buffer };
   }
-): Promise<string> {
+): Promise<{ trackingId: string; trackingToken: string }> {
   await page.goto(`/${role}/complaint.php`);
   await page.fill('input[name="title"]', data.title);
   await page.fill('textarea[name="description"]', data.description);
@@ -62,6 +62,26 @@ export async function submitComplaint(
   }
   await page.click('[data-testid="complaint-submit"]');
   const trackingEl = page.locator('[data-testid="created-tracking-id"]');
+  const tokenEl = page.locator('[data-testid="created-tracking-token"]');
   await expect(trackingEl).toBeVisible();
-  return (await trackingEl.textContent())?.trim() || '';
+  await expect(tokenEl).toBeVisible();
+  return {
+    trackingId: (await trackingEl.textContent())?.trim() || '',
+    trackingToken: (await tokenEl.textContent())?.trim() || '',
+  };
+}
+
+export async function submitComplaint(
+  page: Page,
+  role: 'student' | 'teacher',
+  data: {
+    title: string;
+    description: string;
+    priority?: 'Low' | 'Medium' | 'High';
+    anonymous?: boolean;
+    file?: { name: string; mimeType: string; buffer: Buffer };
+  }
+): Promise<string> {
+  const res = await submitComplaintWithToken(page, role, data);
+  return res.trackingId;
 }

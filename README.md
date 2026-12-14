@@ -56,6 +56,7 @@ Do **not** drop your existing database. Back it up first, then apply the forward
 # 2. Apply migrations in order
 Get-Content migrations\001_audit_hardening.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db
 Get-Content migrations\002_enforce_tracking_token_not_null.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db
+Get-Content migrations\003_security_remediation.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db
 ```
 
 ### Restore from Backup
@@ -64,7 +65,7 @@ Get-Content migrations\002_enforce_tracking_token_not_null.sql -Raw | & "C:\xamp
 Get-Content swsc_cmp_backup.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db
 ```
 
-The migrations preserve all existing user, category, and complaint rows, add `tracking_token` (`NOT NULL UNIQUE`), `updated_at`, `complaint_status_history`, and `login_attempts`, normalize legacy `../uploads/` paths, backfill missing tokens, and archive stale `resolved_at` values into history before clearing non-resolved timestamps.
+The migrations preserve all existing user, category, complaint, and status-history rows, add `tracking_token` (`NOT NULL UNIQUE`), `updated_at`, `users.session_version`, `users.is_active`, `users.anonymized_at`, `complaint_status_history`, `login_attempts`, `teacher_invitations`, `password_reset_requests`, and `tracking_rate_limits`, and align `complaints.user_id` with `ON DELETE SET NULL` retention.
 
 ---
 
@@ -91,6 +92,11 @@ All database, mail, timezone, and session settings can be configured via environ
 | `SWSC_MAIL_FROM` | — | Sender address |
 | `SWSC_MAIL_FROM_NAME` | `SWSC Complaint Portal` | Sender display name |
 | `SWSC_ADMIN_EMAILS` | `admin@swsc.edu.np` | Comma-separated admin alert recipients |
+| `SWSC_RESET_COOLDOWN_SECONDS` | `60` | Minimum cooldown between reset emails per account |
+| `SWSC_RESET_MAX_PER_ACCOUNT` | `5` | Maximum password reset requests per account per hour |
+| `SWSC_RESET_MAX_PER_IP` | `15` | Maximum password reset requests per IP per hour |
+| `SWSC_TRACK_MAX_INVALID` | `10` | Maximum invalid public tracking lookups per IP per 15 min |
+| `SWSC_TRACK_MAX_TOTAL` | `30` | Maximum total public tracking lookups per IP per 15 min |
 
 ---
 
@@ -117,13 +123,12 @@ All database, mail, timezone, and session settings can be configured via environ
 
 ## 8. Security Highlights & Recommendations
 
-- **Authentication**: `password_hash()` / `password_verify()` (bcrypt), legacy MD5 auto-upgrade, 8+ char alphanumeric password policy, DB-backed login rate limiting (`login_attempts`), SHA-256 hashed password reset tokens with 1-hour expiry, session ID regeneration on login/registration, `HttpOnly` + `SameSite=Lax` + conditional `Secure` cookies, idle session expiration.
-- **Authorization**: Server-side `checkRole()` on every protected page, strict ownership checks (`user_id = ?`) on view/edit/delete, `student`/`teacher` self-registration whitelist.
-- **CSRF**: Mandatory POST-only CSRF token validation (`csrfCheck()`) on login, registration, logout, complaint creation/editing/deletion, admin status updates, password reset, email test, and CSV export.
-- **XSS & SQLi**: `htmlspecialchars(..., ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')` across all HTML contexts; MySQLi prepared statements for all dynamic queries.
-- **File Uploads**: `UPLOAD_ERR_*` handling, 2 MB limit, double-extension executable pattern rejection, `finfo` MIME verification, `getimagesize()` validation, randomized filenames, `uploads/.htaccess` script execution block, and atomic rollback on DB failure.
-- **CSV Export**: Formula injection neutralization (prefixes leading `=`, `+`, `-`, `@`, `\t`, `\r` with `'`).
-- **Headers & Access Control**: `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, HSTS on HTTPS, and `.htaccess` denial on `includes/`, `logs/`, `migrations/`, `.git/`, `database.sql`, and test files.
+- **Registration & Role Isolation**: Public registration (`register.php`) strictly creates `student` accounts and rejects crafted `role=teacher` / `role=admin` submissions. Teacher accounts are onboarded exclusively through administrator-issued, SHA-256 hashed, single-use, 24-hour invitations (`admin/users.php` → `accept_invite.php`).
+- **Authentication & Sessions**: `password_hash()` / `password_verify()` (bcrypt), legacy MD5 auto-upgrade, 8+ char alphanumeric password policy, fail-closed DB-backed login throttling (`login_attempts`), SHA-256 hashed password reset tokens with cooldown + account/IP rate limits (`password_reset_requests`), immediate cross-session invalidation via `users.session_version` on password reset and admin reset, `HttpOnly` + `SameSite=Lax` + conditional `Secure` cookies, idle session expiration.
+- **Public Tracking**: Separates human-readable Reference IDs (`CMP-XXXXXXXX`) from 128-bit Private Tracking Tokens (`tracking_token`). Short Reference IDs cannot retrieve complaints publicly; lookups require POST + CSRF + 32-char token + IP rate limiting (`tracking_rate_limits`), with `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
+- **Authorization & Retention**: Server-side `checkRole()`, ownership checks (`user_id = ?`), safe admin user anonymization (`is_active = 0`, `anonymized_at`) preserving complaint and status-history audit trails.
+- **Strict CSP & Pinned CDN SRI**: `Content-Security-Policy` contains **no `'unsafe-inline'`** for scripts or styles; inline handlers/styles moved to `js/app.js` and `css/style.css`; pinned Bootstrap 5.3.0 & Bootstrap Icons 1.10.0 CDN tags include verified SHA-384 `integrity` + `crossorigin="anonymous"`.
+- **CSRF, XSS, SQLi, Uploads & CSV**: POST-only `csrfCheck()`, centralized `e()` escaping, 100% prepared statements, `handleImageUpload()` (`finfo`, `getimagesize()`, 2 MB cap, double-extension block), `sanitizeCsvCell()` formula defense, and `.htaccess` denial on internal directories.
 
 ---
 
@@ -135,12 +140,18 @@ All database, mail, timezone, and session settings can be configured via environ
 
 ---
 
-## 10. Running PHP Validation
+## 10. Running PHP Validation & Security Unit Tests
 
 Run syntax validation across all application PHP files:
 
 ```powershell
 Get-ChildItem -Recurse -Filter "*.php" | Where-Object { $_.FullName -notmatch '\\mailer\\|\\node_modules\\' } | ForEach-Object { & "C:\xampp\php\php.exe" -l $_.FullName }
+```
+
+Run the PHP security unit test suite against the isolated test database:
+
+```powershell
+& "C:\xampp\php\php.exe" tests\unit\security_unit_tests.php
 ```
 
 ---

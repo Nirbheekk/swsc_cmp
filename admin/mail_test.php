@@ -63,7 +63,7 @@ include __DIR__ . '/../includes/header.php';
   <h5>Current SMTP Configuration</h5>
   <div class="table-responsive">
     <table class="table table-sm mb-0">
-      <tr><th style="width:220px">Transport Mode</th><td><span class="badge bg-secondary"><?php echo e(strtoupper($mailMode)); ?></span></td></tr>
+      <tr><th class="config-key-col">Transport Mode</th><td><span class="badge bg-secondary"><?php echo e(strtoupper($mailMode)); ?></span></td></tr>
       <tr><th>Host</th><td><?php echo e($mailHost); ?> : <?php echo $mailPort; ?> (<?php echo e($mailSecure); ?>)</td></tr>
       <tr><th>Username</th><td><?php echo e($mailUser); ?></td></tr>
       <tr><th>Password (App Password)</th><td>
@@ -100,7 +100,7 @@ include __DIR__ . '/../includes/header.php';
 <div class="card p-4">
   <h5>Recent Mail Errors <span class="text-muted small fw-normal">(logs/mail_errors.log)</span></h5>
   <?php if (count($errors) > 0): ?>
-    <pre class="bg-light p-3 rounded mb-0" style="max-height:300px;overflow:auto;" data-testid="mail-errors-log"><?php echo e(implode(PHP_EOL, $errors)); ?></pre>
+    <pre class="bg-light p-3 rounded mb-0 mail-log-pre" data-testid="mail-errors-log"><?php echo e(implode(PHP_EOL, $errors)); ?></pre>
   <?php else: ?>
     <p class="text-muted mb-0">No mail errors logged yet.</p>
   <?php endif; ?>
