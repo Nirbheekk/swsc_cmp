@@ -954,7 +954,7 @@ function getPrivateUploadDir(bool $createIfMissing = true): ?string {
     if ($configured !== '') {
         $candidate = $configured;
     } else {
-        // Default sibling outside web root (e.g. C:\xampp\swsc_cmp_storage\uploads when web root is C:\xampp\htdocs)
+        // Default sibling outside web root (e.g. <parent-of-webroot>/swsc_cmp_storage/uploads)
         $candidate = dirname(dirname(PROJECT_ROOT)) . DIRECTORY_SEPARATOR . 'swsc_cmp_storage' . DIRECTORY_SEPARATOR . 'uploads';
     }
 
