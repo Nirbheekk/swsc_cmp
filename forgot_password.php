@@ -40,12 +40,23 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                         $rawToken = bin2hex(random_bytes(32));
                         $tokenHash = hashResetToken($rawToken);
 
-                        $update = $conn->prepare('UPDATE users SET reset_token = ?, reset_expires = DATE_ADD(NOW(), INTERVAL 1 HOUR) WHERE user_id = ?');
+                        $update = $conn->prepare('UPDATE users SET reset_token = ?, reset_expires = DATE_ADD(NOW(), INTERVAL 1 HOUR), reset_email_sent = 0 WHERE user_id = ?');
                         $uid = (int)$user['user_id'];
                         $update->bind_param('si', $tokenHash, $uid);
                         $update->execute();
 
-                        notifyPasswordReset((string)$user['email'], (string)$user['full_name'], $rawToken);
+                        $mailOk = notifyPasswordReset((string)$user['email'], (string)$user['full_name'], $rawToken);
+                        if ($mailOk) {
+                            $markSent = $conn->prepare('UPDATE users SET reset_email_sent = 1 WHERE user_id = ? AND reset_token = ?');
+                            $markSent->bind_param('is', $uid, $tokenHash);
+                            $markSent->execute();
+                        } else {
+                            // Clear undelivered token so no unusable secret lingers
+                            $clearUndelivered = $conn->prepare('UPDATE users SET reset_token = NULL, reset_expires = NULL, reset_email_sent = 0 WHERE user_id = ? AND reset_token = ?');
+                            $clearUndelivered->bind_param('is', $uid, $tokenHash);
+                            $clearUndelivered->execute();
+                            logSecurityEvent('PASSWORD_RESET_MAIL_FAILED', 'user_id=' . $uid);
+                        }
                     }
                     $success = $genericInfo;
                 }

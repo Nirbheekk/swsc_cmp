@@ -1,11 +1,15 @@
 import { test, expect } from '@playwright/test';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
-import { PROJECT_ROOT, queryRows, TEST_USERS } from '../helpers/db';
+import { queryRows, TEST_USERS } from '../helpers/db';
 import { createValidPngBuffer, loginAs, logout, submitComplaint } from '../helpers/auth';
 
+const PRIVATE_UPLOAD_DIR =
+  process.env.SWSC_UPLOAD_STORAGE_DIR || path.join(os.tmpdir(), 'swsc_cmp_pw_private_uploads');
+
 test.describe('Student - Complaint Delete', () => {
-  test('deletes own Pending complaint + image and blocks deleting another student complaint', async ({ page }) => {
+  test('deletes own Pending complaint + private image and blocks deleting another student complaint', async ({ page }) => {
     await loginAs(page, TEST_USERS.studentA.email, TEST_USERS.studentA.password);
     const tid = await submitComplaint(page, 'student', {
       title: 'Complaint To Delete',
@@ -15,8 +19,8 @@ test.describe('Student - Complaint Delete', () => {
 
     const rows = await queryRows('SELECT complaint_id, image_path FROM complaints WHERE tracking_id = ?', [tid]);
     const compId = Number(rows[0].complaint_id);
-    const imgRelPath = String(rows[0].image_path);
-    const imgAbsPath = path.join(PROJECT_ROOT, imgRelPath);
+    const imgFilename = String(rows[0].image_path).replace(/^private\//, '');
+    const imgAbsPath = path.join(PRIVATE_UPLOAD_DIR, imgFilename);
     expect(fs.existsSync(imgAbsPath)).toBe(true);
     await logout(page);
 

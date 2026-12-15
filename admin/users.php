@@ -4,8 +4,10 @@ checkRole('admin');
 $pageTitle = 'Manage Users & Teacher Invitations';
 
 $success = $_SESSION['admin_users_success'] ?? null;
+$warning = $_SESSION['admin_users_warning'] ?? null;
+$retryUserId = isset($_SESSION['admin_reset_retry_user_id']) ? (int)$_SESSION['admin_reset_retry_user_id'] : null;
 $error = $_SESSION['admin_users_error'] ?? null;
-unset($_SESSION['admin_users_success'], $_SESSION['admin_users_error']);
+unset($_SESSION['admin_users_success'], $_SESSION['admin_users_warning'], $_SESSION['admin_reset_retry_user_id'], $_SESSION['admin_users_error']);
 
 $adminId = (int)$_SESSION['user_id'];
 
@@ -66,31 +68,74 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             }
         }
         safeRedirect('users.php');
-    } elseif ($action === 'admin_reset_password') {
+    } elseif ($action === 'admin_reset_password' || $action === 'admin_retry_reset_password') {
         $targetId = (int)($_POST['target_user_id'] ?? 0);
         if ($targetId <= 0 || $targetId === $adminId) {
             $_SESSION['admin_users_error'] = 'Invalid target user for administrative password reset.';
         } else {
-            $stmt = $conn->prepare('SELECT user_id, full_name, email, is_active FROM users WHERE user_id = ? LIMIT 1');
+            $stmt = $conn->prepare(
+                'SELECT user_id, full_name, email, is_active, reset_token, reset_expires, reset_email_sent
+                 FROM users
+                 WHERE user_id = ?
+                 LIMIT 1'
+            );
             $stmt->bind_param('i', $targetId);
             $stmt->execute();
             $target = $stmt->get_result()->fetch_assoc();
 
             if (!$target || (int)$target['is_active'] !== 1) {
                 $_SESSION['admin_users_error'] = 'Active target user not found.';
+            } elseif (!filter_var((string)$target['email'], FILTER_VALIDATE_EMAIL)) {
+                $_SESSION['admin_users_error'] = 'Cannot send password reset email: target user does not have a valid email address.';
+                logSecurityEvent('ADMIN_FORCE_PASSWORD_RESET_INVALID_EMAIL', 'admin_id=' . $adminId . ' target_user_id=' . $targetId);
             } else {
-                $rawToken = bin2hex(random_bytes(32));
-                $tokenHash = hashResetToken($rawToken);
+                // Prevent accidentally invalidating an already-delivered unexpired reset link on repeat clicks/retries
+                $hasActiveDeliveredLink = !empty($target['reset_token'])
+                    && !empty($target['reset_expires'])
+                    && strtotime((string)$target['reset_expires']) > time()
+                    && (int)$target['reset_email_sent'] === 1;
 
-                $upd = $conn->prepare(
-                    'UPDATE users SET reset_token = ?, reset_expires = DATE_ADD(NOW(), INTERVAL 1 HOUR), session_version = session_version + 1 WHERE user_id = ?'
-                );
-                $upd->bind_param('si', $tokenHash, $targetId);
-                $upd->execute();
+                if ($hasActiveDeliveredLink) {
+                    // Still ensure sessions are invalidated if not already, without replacing the valid delivered link
+                    $_SESSION['admin_users_warning'] = 'An active password reset link was already delivered to ' . (string)$target['email'] . ' and is still valid. No new token was generated so the existing link remains usable.';
+                    logSecurityEvent('ADMIN_FORCE_PASSWORD_RESET_SKIPPED_ACTIVE', 'admin_id=' . $adminId . ' target_user_id=' . $targetId);
+                } else {
+                    $rawToken = bin2hex(random_bytes(32));
+                    $tokenHash = hashResetToken($rawToken);
 
-                notifyPasswordReset((string)$target['email'], (string)$target['full_name'], $rawToken);
-                logSecurityEvent('ADMIN_FORCE_PASSWORD_RESET', 'admin_id=' . $adminId . ' target_user_id=' . $targetId);
-                $_SESSION['admin_users_success'] = 'Active sessions invalidated and password reset link sent to ' . (string)$target['email'] . '.';
+                    $upd = $conn->prepare(
+                        'UPDATE users
+                         SET reset_token = ?,
+                             reset_expires = DATE_ADD(NOW(), INTERVAL 1 HOUR),
+                             reset_email_sent = 0,
+                             session_version = session_version + 1
+                         WHERE user_id = ? AND is_active = 1'
+                    );
+                    $upd->bind_param('si', $tokenHash, $targetId);
+                    $upd->execute();
+
+                    $mailOk = notifyPasswordReset((string)$target['email'], (string)$target['full_name'], $rawToken);
+                    if ($mailOk) {
+                        $markSent = $conn->prepare('UPDATE users SET reset_email_sent = 1 WHERE user_id = ? AND reset_token = ?');
+                        $markSent->bind_param('is', $targetId, $tokenHash);
+                        $markSent->execute();
+
+                        logSecurityEvent('ADMIN_FORCE_PASSWORD_RESET', 'admin_id=' . $adminId . ' target_user_id=' . $targetId . ' mail_sent=yes');
+                        $_SESSION['admin_users_success'] = 'Active sessions invalidated and password reset link sent to ' . (string)$target['email'] . '.';
+                    } else {
+                        // Clear undelivered token so no orphaned secret remains while keeping session_version incremented
+                        $clearUndelivered = $conn->prepare(
+                            'UPDATE users SET reset_token = NULL, reset_expires = NULL, reset_email_sent = 0 WHERE user_id = ? AND reset_token = ?'
+                        );
+                        $clearUndelivered->bind_param('is', $targetId, $tokenHash);
+                        $clearUndelivered->execute();
+
+                        logAppError('ADMIN_RESET_MAIL_FAILED', 'Password reset email delivery failed for target_user_id=' . $targetId);
+                        logSecurityEvent('ADMIN_FORCE_PASSWORD_RESET', 'admin_id=' . $adminId . ' target_user_id=' . $targetId . ' mail_sent=no');
+                        $_SESSION['admin_users_warning'] = 'Active sessions for ' . (string)$target['email'] . ' were invalidated, but the password reset email could not be delivered. Check Email Settings and retry sending once mail is available.';
+                        $_SESSION['admin_reset_retry_user_id'] = $targetId;
+                    }
+                }
             }
         }
         safeRedirect('users.php');
@@ -153,6 +198,21 @@ include __DIR__ . '/../includes/header.php';
 </div>
 
 <?php if ($success !== null): ?><div class="alert alert-success" role="alert" data-testid="admin-users-success"><?php echo e($success); ?></div><?php endif; ?>
+<?php if ($warning !== null): ?>
+  <div class="alert alert-warning d-flex flex-wrap justify-content-between align-items-center gap-2" role="alert" data-testid="admin-users-warning">
+    <div><i class="bi bi-exclamation-triangle"></i> <?php echo e($warning); ?></div>
+    <?php if ($retryUserId !== null && $retryUserId > 0): ?>
+      <form method="POST" class="m-0">
+        <?php echo csrfField(); ?>
+        <input type="hidden" name="action" value="admin_retry_reset_password">
+        <input type="hidden" name="target_user_id" value="<?php echo $retryUserId; ?>">
+        <button type="submit" class="btn btn-sm btn-warning" data-testid="admin-reset-retry-btn">
+          <i class="bi bi-arrow-repeat"></i> Retry Sending Reset Email
+        </button>
+      </form>
+    <?php endif; ?>
+  </div>
+<?php endif; ?>
 <?php if ($error !== null): ?><div class="alert alert-danger" role="alert" data-testid="admin-users-error"><?php echo e($error); ?></div><?php endif; ?>
 
 <div class="card p-4 mb-4">

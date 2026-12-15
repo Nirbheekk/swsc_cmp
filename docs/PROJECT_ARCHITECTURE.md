@@ -18,7 +18,8 @@ The SWSC Complaint Management Portal is a server-rendered PHP 8 + MySQL/MariaDB 
 | Auth | `logout.php` | Authenticated (POST) | CSRF-validated session destruction and cookie expiration |
 | Auth | `forgot_password.php` | Public | Rate-limited reset token issuance (SHA-256 hashed in DB, 1-hour expiry, IP/account throttling) |
 | Auth | `reset_password.php` | Public (Token-gated) | Password reset form with token validation, password policy, and `session_version` invalidation |
-| Shared Owner | `complaint_detail.php` | Student / Teacher (Owner) | Full complaint detail, private tracking token, attached image, admin remarks, status history |
+| Shared Owner | `attachment.php` | Authenticated (Owner / Admin) | Authorized binary attachment streamer reading from private storage outside web root (`SWSC_UPLOAD_STORAGE_DIR`) |
+| Shared Owner | `complaint_detail.php` | Student / Teacher (Owner) | Full complaint detail, private tracking token, authorized attachment preview, public resolution updates only (excludes internal remarks) |
 | Shared Owner | `edit_complaint.php` | Student / Teacher (Owner) | Edit `Pending` complaints and safely replace attached images |
 | Shared Owner | `delete_complaint.php` | Student / Teacher (Owner, POST) | Delete `Pending` complaints and clean up stored uploads |
 | Student | `student/dashboard.php` | Student | Aggregated student complaint metrics and quick links |

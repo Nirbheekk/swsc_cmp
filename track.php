@@ -30,8 +30,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             // Public lookup strictly requires the 128-bit (32 hex chars) private tracking_token.
             // Short human-readable Reference IDs (e.g. CMP-XXXXXXXX) alone cannot retrieve complaints.
             if (preg_match('/^[a-f0-9]{32}$/', $submittedToken)) {
+                // Public query intentionally excludes internal resolution_remarks, personal submitter fields,
+                // private description, and attachment paths. Only explicit public_resolution_message is queried.
                 $sql = 'SELECT c.tracking_id, c.title, c.priority, c.status, c.is_anonymous,
-                               c.resolution_remarks, c.created_at, c.updated_at, c.resolved_at,
+                               c.public_resolution_message, c.created_at, c.updated_at, c.resolved_at,
                                cat.category_name
                         FROM complaints c
                         LEFT JOIN categories cat ON c.category_id = cat.category_id
@@ -108,10 +110,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             <?php if ($complaint['status'] === 'Resolved' && !empty($complaint['resolved_at'])): ?>
               <p class="mb-1"><strong>Resolved:</strong> <?php echo e(date('d M Y, h:i A', strtotime((string)$complaint['resolved_at']))); ?></p>
             <?php endif; ?>
-            <?php if (!empty($complaint['resolution_remarks'])): ?>
+            <?php if (!empty($complaint['public_resolution_message'])): ?>
               <div class="mt-2 pt-2 border-top">
-                <strong>Resolution Remarks:</strong>
-                <p class="mb-0 mt-1" data-testid="tracked-remarks"><?php echo nl2br(e($complaint['resolution_remarks'])); ?></p>
+                <strong>Public Resolution Update:</strong>
+                <p class="mb-0 mt-1" data-testid="tracked-public-message"><?php echo nl2br(e($complaint['public_resolution_message'])); ?></p>
               </div>
             <?php endif; ?>
             <p class="text-muted small mt-3 mb-0">

@@ -1,23 +1,14 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
-import { PROJECT_ROOT, clearCapturedEmails } from './db';
+import { clearCapturedEmails } from './db';
 
-const UPLOADS_SNAPSHOT = path.join(PROJECT_ROOT, 'test-results', '.uploads-before.json');
+const PRIVATE_TEST_UPLOAD_DIR =
+  process.env.SWSC_UPLOAD_STORAGE_DIR || path.join(os.tmpdir(), 'swsc_cmp_pw_private_uploads');
 
 export default async function globalTeardown(): Promise<void> {
-  const uploadsDir = path.join(PROJECT_ROOT, 'uploads');
-  if (fs.existsSync(UPLOADS_SNAPSHOT) && fs.existsSync(uploadsDir)) {
-    const before = new Set<string>(JSON.parse(fs.readFileSync(UPLOADS_SNAPSHOT, 'utf-8')));
-    for (const file of fs.readdirSync(uploadsDir)) {
-      if (!before.has(file) && file !== '.htaccess' && file !== '.gitkeep') {
-        try {
-          fs.unlinkSync(path.join(uploadsDir, file));
-        } catch {
-          // ignore cleanup race
-        }
-      }
-    }
-    fs.unlinkSync(UPLOADS_SNAPSHOT);
+  if (fs.existsSync(PRIVATE_TEST_UPLOAD_DIR)) {
+    fs.rmSync(PRIVATE_TEST_UPLOAD_DIR, { recursive: true, force: true });
   }
   clearCapturedEmails();
 }

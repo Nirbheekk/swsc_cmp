@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS users (
     role             ENUM('admin','student','teacher') NOT NULL DEFAULT 'student',
     reset_token      VARCHAR(64)   DEFAULT NULL,           -- SHA-256 hash of reset token
     reset_expires    DATETIME      DEFAULT NULL,
+    reset_email_sent TINYINT(1)    NOT NULL DEFAULT 0,     -- 1 once reset email delivery succeeded
     session_version  INT UNSIGNED  NOT NULL DEFAULT 1,     -- incremented on password reset / revoke
     is_active        TINYINT(1)    NOT NULL DEFAULT 1,
     anonymized_at    DATETIME      DEFAULT NULL,
@@ -47,7 +48,8 @@ CREATE TABLE IF NOT EXISTS complaints (
     priority            ENUM('Low','Medium','High') NOT NULL DEFAULT 'Medium',
     is_anonymous        TINYINT(1)    NOT NULL DEFAULT 0,
     status              ENUM('Pending','Under Review','In Progress','Resolved','Rejected') NOT NULL DEFAULT 'Pending',
-    resolution_remarks  TEXT          DEFAULT NULL,
+    resolution_remarks         TEXT DEFAULT NULL,          -- Internal staff-only admin remarks
+    public_resolution_message  TEXT DEFAULT NULL,          -- Optional public/submitter update
     created_at          TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
     updated_at          TIMESTAMP     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     resolved_at         DATETIME      DEFAULT NULL,
@@ -66,9 +68,10 @@ CREATE TABLE IF NOT EXISTS complaint_status_history (
     complaint_id  INT NOT NULL,
     old_status    ENUM('Pending','Under Review','In Progress','Resolved','Rejected') DEFAULT NULL,
     new_status    ENUM('Pending','Under Review','In Progress','Resolved','Rejected') NOT NULL,
-    changed_by    INT DEFAULT NULL,
-    remarks       TEXT DEFAULT NULL,
-    changed_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    changed_by     INT DEFAULT NULL,
+    remarks        TEXT DEFAULT NULL,                      -- Internal staff-only remarks
+    public_message TEXT DEFAULT NULL,                      -- Optional public/submitter message
+    changed_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     KEY idx_history_complaint (complaint_id),
     KEY idx_history_changed_at (changed_at),
     FOREIGN KEY (complaint_id) REFERENCES complaints(complaint_id) ON DELETE CASCADE,

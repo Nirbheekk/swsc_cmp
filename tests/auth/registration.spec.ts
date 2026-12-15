@@ -153,4 +153,65 @@ test.describe('Authentication - Registration & Admin Teacher Provisioning', () =
     await executeSql('DELETE FROM teacher_invitations WHERE email = ?', [invitedEmail]);
     await executeSql('DELETE FROM users WHERE email = ?', [invitedEmail]);
   });
+
+  test('prevents concurrent activation of one teacher invitation and rejects expired invitations', async ({ page, browser }) => {
+    clearCapturedEmails();
+    const raceEmail = `race.teacher.${Date.now()}@test.swsc.local`;
+
+    await loginAs(page, TEST_USERS.admin.email, TEST_USERS.admin.password);
+    await page.goto('/admin/users.php');
+    await page.fill('[data-testid="invite-name-input"]', 'Race Teacher');
+    await page.fill('[data-testid="invite-email-input"]', raceEmail);
+    await page.click('[data-testid="invite-teacher-btn"]');
+    await expect(page.locator('[data-testid="admin-users-success"]')).toContainText(raceEmail);
+    await logout(page);
+
+    const inviteMail = readCapturedEmails().find((m) => m.to.includes(raceEmail));
+    expect(inviteMail).toBeDefined();
+    const rawToken = inviteMail!.html.match(/accept_invite\.php\?token=([a-f0-9]{64})/i)![1];
+
+    const ctx1 = await browser.newContext();
+    const ctx2 = await browser.newContext();
+    const p1 = await ctx1.newPage();
+    const p2 = await ctx2.newPage();
+
+    await p1.goto(`/accept_invite.php?token=${rawToken}`);
+    await p2.goto(`/accept_invite.php?token=${rawToken}`);
+    const csrf1 = await p1.locator('input[name="csrf_token"]').inputValue();
+    const csrf2 = await p2.locator('input[name="csrf_token"]').inputValue();
+
+    const [r1, r2] = await Promise.all([
+      ctx1.request.post(`/accept_invite.php?token=${rawToken}`, {
+        form: { csrf_token: csrf1, token: rawToken, password: 'RaceTeacher1', password_confirm: 'RaceTeacher1' },
+      }),
+      ctx2.request.post(`/accept_invite.php?token=${rawToken}`, {
+        form: { csrf_token: csrf2, token: rawToken, password: 'RaceTeacher2', password_confirm: 'RaceTeacher2' },
+      }),
+    ]);
+
+    expect([r1.status(), r2.status()].sort((a, b) => a - b)).toEqual([200, 400]);
+    const bodies = [await r1.text(), await r2.text()];
+    expect(bodies.filter((b) => b.includes('data-testid="invite-success"')).length).toBe(1);
+    expect(bodies.filter((b) => b.includes('data-testid="invite-invalid"')).length).toBe(1);
+
+    const createdUsers = await queryRows('SELECT user_id, role FROM users WHERE email = ?', [raceEmail]);
+    expect(createdUsers.length).toBe(1);
+    expect(createdUsers[0].role).toBe('teacher');
+
+    // Expired invitation rejected cleanly
+    const expRaw = 'b'.repeat(64);
+    const expHash = crypto.createHash('sha256').update(expRaw).digest('hex');
+    await executeSql(
+      "INSERT INTO teacher_invitations (full_name, email, token_hash, expires_at) VALUES ('Expired Teacher', 'expired.tch@test.swsc.local', ?, DATE_SUB(NOW(), INTERVAL 2 HOUR))",
+      [expHash]
+    );
+    const expResp = await page.goto(`/accept_invite.php?token=${expRaw}`);
+    expect(expResp?.status()).toBe(400);
+    await expect(page.locator('[data-testid="invite-invalid"]')).toBeVisible();
+
+    await executeSql('DELETE FROM teacher_invitations WHERE email IN (?, ?)', [raceEmail, 'expired.tch@test.swsc.local']);
+    await executeSql('DELETE FROM users WHERE email = ?', [raceEmail]);
+    await ctx1.close();
+    await ctx2.close();
+  });
 });

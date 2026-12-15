@@ -9,11 +9,11 @@
 
 | Metric | Count |
 |---|---|
-| **PHP Syntax Lint (`php -l`)** | **29 / 29 PASS (0 errors)** |
-| **PHP Security Unit Tests (`tests/unit/security_unit_tests.php`)** | **25 / 25 PASS (0 failed; includes parallel two-process reset token race)** |
+| **PHP Syntax Lint (`php -l`)** | **31 / 31 PASS (0 errors)** |
+| **PHP Security Unit Tests (`tests/unit/security_unit_tests.php`)** | **28 / 28 PASS (0 failed; includes parallel OS-process reset & invite races + private storage webroot guard)** |
 | **TypeScript Check (`tsc --noEmit`)** | **0 errors** |
-| **Total Playwright E2E Tests** | **50** |
-| **Playwright Passed** | **50** |
+| **Total Playwright E2E Tests** | **53** |
+| **Playwright Passed** | **53** |
 | **Playwright Failed** | **0** |
 | **Playwright Skipped / Flaky** | **0** |
 | **Browser CSP Violations & Console Errors** | **0** |

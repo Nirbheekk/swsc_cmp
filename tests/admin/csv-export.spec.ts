@@ -30,6 +30,7 @@ test.describe('Admin - CSV Export & Formula Injection Defense', () => {
     const csvContent = Buffer.concat(chunks).toString('utf-8');
 
     expect(csvContent).toContain('"Tracking ID",Title,Description');
+    expect(csvContent).toContain('"Internal Admin Remarks","Public Resolution Message"');
     expect(csvContent).toContain(tid);
     // Formula cells MUST be prefixed with a leading single quote
     expect(csvContent).toContain(`"'=CMD|`);

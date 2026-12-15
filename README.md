@@ -58,17 +58,22 @@ Get-Content migrations\001_audit_hardening.sql -Raw | & "C:\xampp\mysql\bin\mysq
 Get-Content migrations\002_enforce_tracking_token_not_null.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db
 Get-Content migrations\003_security_remediation.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db
 Get-Content migrations\004_fix_complaints_user_fk.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db
+Get-Content migrations\005_public_resolution_message.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db
 ```
 
-### Building a Clean Release Archive (Credential-Free)
+### Building Clean Release Archives (Dev/Audit vs. Production)
 
-Never zip the working directory directly (which could bundle untracked local credentials, logs, or `node_modules/`). Build a verified release archive strictly from tracked Git source:
+Never zip the working directory directly (which could bundle untracked local credentials, logs, or `node_modules/`). Build verified archives strictly from tracked Git source:
 
 ```powershell
+# Full development / audit archive (includes tests & audit reports)
 powershell -ExecutionPolicy Bypass -File scripts\build_release_zip.ps1
+
+# Minimal production deployment archive (runtime PHP/CSS/JS, migrations, mail_config.example.php, DEPLOYMENT_CHECKLIST.md only)
+powershell -ExecutionPolicy Bypass -File scripts\build_production_zip.ps1
 ```
 
-This writes `dist\swsc_cmp-release-<sha>.zip` via `git archive` and programmatically audits every ZIP entry to ensure `.git/`, `includes/mail_config.php`, `.env*`, logs, runtime uploads, `node_modules/`, test artifacts, and SQL backups are excluded.
+Both scripts build via `git archive` and programmatically audit every ZIP entry to ensure `.git/`, `includes/mail_config.php`, `.env*`, logs, runtime uploads, `node_modules/`, test artifacts, and SQL backups are excluded.
 
 ### Restore from Backup
 
@@ -108,6 +113,7 @@ All database, mail, timezone, and session settings can be configured via environ
 | `SWSC_RESET_MAX_PER_IP` | `15` | Maximum password reset requests per IP per hour |
 | `SWSC_TRACK_MAX_INVALID` | `10` | Maximum invalid public tracking lookups per IP per 15 min |
 | `SWSC_TRACK_MAX_TOTAL` | `30` | Maximum total public tracking lookups per IP per 15 min |
+| `SWSC_UPLOAD_STORAGE_DIR` | `<parent-of-webroot>/swsc_cmp_storage/uploads` | Private attachment storage directory strictly **outside** the public web root |
 
 ---
 
@@ -143,11 +149,17 @@ All database, mail, timezone, and session settings can be configured via environ
 
 ---
 
-## 9. Upload Configuration
+## 9. Private Attachment Storage & Migration
 
-- Allowed formats: JPEG (`.jpg`, `.jpeg`), PNG (`.png`), GIF (`.gif`), WebP (`.webp`).
-- Maximum file size: **2 MB** (ensure `upload_max_filesize` and `post_max_size` in `php.ini` are at least `2M` / `8M`).
-- Files are stored in `uploads/` with randomized filenames and canonical DB paths (`uploads/<filename>`).
+- Allowed formats: JPEG (`.jpg`, `.jpeg`), PNG (`.png`), GIF (`.gif`), WebP (`.webp`), up to **2 MB**.
+- Attachments are stored **outside the public web root** in `SWSC_UPLOAD_STORAGE_DIR` (failing safely if configured inside the web root or unwritable) with randomized filenames (`0640` permissions, `0750` directory).
+- Direct HTTP access to `uploads/` is denied (`uploads/.htaccess` → `Require all denied`). All attachments are served through `attachment.php?id=<complaint_id>` after authentication and owner/admin authorization, with `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`.
+- To copy legacy attachments from `uploads/` into private storage non-destructively:
+  ```powershell
+  & "C:\xampp\php\php.exe" scripts\migrate_uploads_to_private.php --dry-run
+  & "C:\xampp\php\php.exe" scripts\migrate_uploads_to_private.php
+  ```
+- Include `SWSC_UPLOAD_STORAGE_DIR` in your encrypted off-host backup schedule alongside database dumps.
 
 ---
 

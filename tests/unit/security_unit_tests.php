@@ -179,5 +179,77 @@ $delRace = $conn->prepare('DELETE FROM users WHERE user_id = ?');
 $delRace->bind_param('i', $raceUid);
 $delRace->execute();
 
+// 9. Private upload storage refuses directories inside PROJECT_ROOT (fails closed)
+$origUploadDir = getenv('SWSC_UPLOAD_STORAGE_DIR');
+putenv('SWSC_UPLOAD_STORAGE_DIR=' . PROJECT_ROOT . DIRECTORY_SEPARATOR . 'uploads');
+assertTrue(getPrivateUploadDir(false) === null, 'getPrivateUploadDir refuses storage path inside public PROJECT_ROOT');
+if ($origUploadDir !== false) {
+    putenv('SWSC_UPLOAD_STORAGE_DIR=' . $origUploadDir);
+} else {
+    putenv('SWSC_UPLOAD_STORAGE_DIR');
+}
+
+// 10. Parallel two-OS-process teacher invitation transactional race (token_hash + FOR UPDATE + affected_rows)
+$invRaceEmail = 'unit.inv.race.' . bin2hex(random_bytes(4)) . '@test.swsc.local';
+$invRaw = bin2hex(random_bytes(32));
+$invHash = hashResetToken($invRaw);
+$insInv = $conn->prepare("INSERT INTO teacher_invitations (full_name, email, phone, token_hash, expires_at) VALUES ('Unit Race Teacher', ?, '9841008888', ?, DATE_ADD(NOW(), INTERVAL 24 HOUR))");
+$insInv->bind_param('ss', $invRaceEmail, $invHash);
+$insInv->execute();
+$invRaceId = (int)$insInv->insert_id;
+
+$invWorkerScript = sprintf(
+    'putenv("SWSC_DB_NAME=%s"); require %s; ' .
+    '$invId = %d; $th = %s; $pw = hashPassword("InvRacePass9"); ' .
+    '$conn->begin_transaction(); ' .
+    'try { ' .
+    '  $l = $conn->prepare("SELECT invite_id, full_name, email, phone FROM teacher_invitations WHERE invite_id = ? AND token_hash = ? AND used_at IS NULL AND expires_at > NOW() FOR UPDATE"); ' .
+    '  $l->bind_param("is", $invId, $th); $l->execute(); $row = $l->get_result()->fetch_assoc(); ' .
+    '  if (!$row) { $conn->rollback(); echo "WIN=0"; exit(0); } ' .
+    '  $m = $conn->prepare("UPDATE teacher_invitations SET used_at = NOW() WHERE invite_id = ? AND token_hash = ? AND used_at IS NULL AND expires_at > NOW()"); ' .
+    '  $m->bind_param("is", $invId, $th); $m->execute(); ' .
+    '  if ($m->affected_rows !== 1) { $conn->rollback(); echo "WIN=0"; exit(0); } ' .
+    '  $u = $conn->prepare("INSERT INTO users (full_name, email, password, phone, role, session_version, is_active) VALUES (?, ?, ?, ?, \'teacher\', 1, 1)"); ' .
+    '  $u->bind_param("ssss", $row["full_name"], $row["email"], $pw, $row["phone"]); $u->execute(); ' .
+    '  $conn->commit(); echo "WIN=1"; ' .
+    '} catch (\Throwable $e) { $conn->rollback(); echo "WIN=0"; }',
+    DB_NAME,
+    var_export(realpath(__DIR__ . '/../../includes/db.php'), true),
+    $invRaceId,
+    var_export($invHash, true)
+);
+
+$invProcs = [];
+$invPipes = [];
+for ($w = 0; $w < 2; $w++) {
+    $descriptors = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+    $invProcs[$w] = proc_open([$phpExe, '-r', $invWorkerScript], $descriptors, $invPipes[$w]);
+    fclose($invPipes[$w][0]);
+}
+$invWins = [];
+for ($w = 0; $w < 2; $w++) {
+    $out = stream_get_contents($invPipes[$w][1]);
+    fclose($invPipes[$w][1]);
+    fclose($invPipes[$w][2]);
+    proc_close($invProcs[$w]);
+    if (preg_match('/WIN=(\d+)/', (string)$out, $m)) {
+        $invWins[] = (int)$m[1];
+    }
+}
+sort($invWins);
+assertTrue($invWins === [0, 1], 'Two parallel OS processes racing same teacher invitation yield exactly [0, 1] activations');
+
+$cntInvUsers = $conn->prepare('SELECT COUNT(*) AS c FROM users WHERE email = ?');
+$cntInvUsers->bind_param('s', $invRaceEmail);
+$cntInvUsers->execute();
+assertTrue((int)$cntInvUsers->get_result()->fetch_assoc()['c'] === 1, 'Exactly one teacher user created from raced invitation');
+
+$dInv1 = $conn->prepare('DELETE FROM teacher_invitations WHERE invite_id = ?');
+$dInv1->bind_param('i', $invRaceId);
+$dInv1->execute();
+$dInv2 = $conn->prepare('DELETE FROM users WHERE email = ?');
+$dInv2->bind_param('s', $invRaceEmail);
+$dInv2->execute();
+
 echo "\nUnit test summary: PASSED=$passed FAILED=$failed\n";
 exit($failed > 0 ? 1 : 0);

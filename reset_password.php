@@ -56,6 +56,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                      SET password = ?,
                          reset_token = NULL,
                          reset_expires = NULL,
+                         reset_email_sent = 0,
                          session_version = session_version + 1
                      WHERE user_id = ?
                        AND reset_token = ?

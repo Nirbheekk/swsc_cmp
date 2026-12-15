@@ -37,11 +37,13 @@ test.describe('Student - Complaint Creation', () => {
 
     const rows = await queryRows('SELECT complaint_id, image_path FROM complaints WHERE tracking_id = ?', [tid]);
     expect(rows.length).toBe(1);
-    expect(String(rows[0].image_path)).toMatch(/^uploads\/\d+_[a-f0-9]+\.png$/);
+    expect(String(rows[0].image_path)).toMatch(/^private\/\d+_[a-f0-9]+\.png$/);
 
     await page.goto(`/complaint_detail.php?id=${rows[0].complaint_id}`);
     const img = page.locator('[data-testid="detail-image"]');
     await expect(img).toBeVisible();
+    const imgSrc = await img.getAttribute('src');
+    expect(imgSrc).toBe(`attachment.php?id=${rows[0].complaint_id}`);
     const naturalWidth = await img.evaluate((el: HTMLImageElement) => el.naturalWidth);
     expect(naturalWidth).toBeGreaterThan(0);
   });

@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
-import { clearCapturedEmails, PHP_BIN, PROJECT_ROOT, queryRows, readCapturedEmails, TEST_DB_NAME, TEST_USERS } from '../helpers/db';
+import { clearCapturedEmails, executeSql, PHP_BIN, PROJECT_ROOT, queryRows, readCapturedEmails, TEST_DB_NAME, TEST_USERS } from '../helpers/db';
 import { loginAs, logout, submitComplaint } from '../helpers/auth';
 
 test.describe('Admin - Email Settings & Test Delivery', () => {
@@ -80,9 +80,95 @@ test.describe('Admin - Email Settings & Test Delivery', () => {
       expect(logContent).toContain('Simulated SMTP delivery failure');
       expect(logContent).not.toContain(sentinelSecret);
 
+      // Verify admin password reset under SWSC_MAIL_MODE=fail does NOT claim success,
+      // shows warning + Retry button, invalidates user sessions, clears undelivered token,
+      // and logs ZERO raw reset tokens
+      await logout(page);
+      const targetUser = TEST_USERS.teacherB;
+      const targetRowBefore = await queryRows('SELECT user_id, session_version FROM users WHERE email = ?', [targetUser.email]);
+      const targetUid = Number(targetRowBefore[0].user_id);
+      const versionBefore = Number(targetRowBefore[0].session_version);
+
+      await loginAs(page, TEST_USERS.admin.email, TEST_USERS.admin.password);
+      await page.goto('/admin/users.php');
+      page.once('dialog', (d) => d.accept());
+      await page.click(`[data-testid="admin-reset-user-${targetUid}"]`);
+
+      await expect(page.locator('[data-testid="admin-users-success"]')).toHaveCount(0);
+      await expect(page.locator('[data-testid="admin-users-warning"]')).toContainText('could not be delivered');
+      await expect(page.locator('[data-testid="admin-reset-retry-btn"]')).toBeVisible();
+
+      // Clicking retry button under continued SMTP failure still warns without false success
+      await page.click('[data-testid="admin-reset-retry-btn"]');
+      await expect(page.locator('[data-testid="admin-users-success"]')).toHaveCount(0);
+      await expect(page.locator('[data-testid="admin-users-warning"]')).toContainText('could not be delivered');
+
+      const targetRowAfterFail = await queryRows('SELECT session_version, reset_token, reset_email_sent FROM users WHERE user_id = ?', [targetUid]);
+      expect(Number(targetRowAfterFail[0].session_version)).toBeGreaterThanOrEqual(versionBefore + 1);
+      expect(targetRowAfterFail[0].reset_token).toBeNull();
+      expect(Number(targetRowAfterFail[0].reset_email_sent)).toBe(0);
+
+      // Invalid recipient email on target account is rejected cleanly without false success
+      const origEmail = targetUser.email;
+      await executeSql("UPDATE users SET email = 'not-a-valid-email' WHERE user_id = ?", [targetUid]);
+      await page.goto('/admin/users.php');
+      page.once('dialog', (d) => d.accept());
+      await page.click(`[data-testid="admin-reset-user-${targetUid}"]`);
+      await expect(page.locator('[data-testid="admin-users-error"]')).toContainText('valid email address');
+      await executeSql('UPDATE users SET email = ? WHERE user_id = ?', [origEmail, targetUid]);
+
+      // Verify no 64-hex raw reset token was written into logs
+      for (const logFile of ['app_errors.log', 'mail_errors.log', 'security.log']) {
+        const fullLog = path.join(PROJECT_ROOT, 'logs', logFile);
+        if (fs.existsSync(fullLog)) {
+          const text = fs.readFileSync(fullLog, 'utf-8');
+          expect(text).not.toMatch(/reset_password\.php\?token=[a-f0-9]{64}/i);
+        }
+      }
+
       await context.close();
     } finally {
       proc.kill();
     }
+  });
+
+  test('admin reset retry succeeds once mail recovers and repeated clicks do not invalidate an already-delivered link', async ({ page }) => {
+    clearCapturedEmails();
+    const targetUser = TEST_USERS.teacherB;
+    const row = await queryRows('SELECT user_id FROM users WHERE email = ?', [targetUser.email]);
+    const targetUid = Number(row[0].user_id);
+
+    await loginAs(page, TEST_USERS.admin.email, TEST_USERS.admin.password);
+    await page.goto('/admin/users.php');
+
+    // First reset succeeds under SWSC_MAIL_MODE=log
+    page.once('dialog', (d) => d.accept());
+    await page.click(`[data-testid="admin-reset-user-${targetUid}"]`);
+    await expect(page.locator('[data-testid="admin-users-success"]')).toContainText('password reset link sent');
+
+    const firstTokenRow = await queryRows('SELECT reset_token, reset_email_sent FROM users WHERE user_id = ?', [targetUid]);
+    expect(firstTokenRow[0].reset_token).not.toBeNull();
+    expect(Number(firstTokenRow[0].reset_email_sent)).toBe(1);
+    const firstHash = String(firstTokenRow[0].reset_token);
+
+    // Second click while active link is already delivered must NOT overwrite the valid reset_token
+    page.once('dialog', (d) => d.accept());
+    await page.click(`[data-testid="admin-reset-user-${targetUid}"]`);
+    await expect(page.locator('[data-testid="admin-users-warning"]')).toContainText('already delivered');
+
+    const secondTokenRow = await queryRows('SELECT reset_token FROM users WHERE user_id = ?', [targetUid]);
+    expect(String(secondTokenRow[0].reset_token)).toBe(firstHash);
+
+    await logout(page);
+
+    // Original delivered link still works
+    const resetMail = readCapturedEmails().find((m) => m.to.includes(targetUser.email) && m.subject.includes('Password Reset'));
+    expect(resetMail).toBeDefined();
+    const rawToken = resetMail!.html.match(/reset_password\.php\?token=([a-f0-9]{64})/i)![1];
+    await page.goto(`/reset_password.php?token=${rawToken}`);
+    await page.fill('input[name="password"]', targetUser.password);
+    await page.fill('input[name="password_confirm"]', targetUser.password);
+    await page.click('[data-testid="reset-submit"]');
+    await expect(page.locator('[data-testid="reset-success"]')).toBeVisible();
   });
 });

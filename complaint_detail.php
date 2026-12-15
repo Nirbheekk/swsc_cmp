@@ -14,8 +14,12 @@ if ($role === 'admin') {
     safeRedirect($id > 0 ? 'admin/view_complaint.php?id=' . $id : 'admin/complaints.php');
 }
 
+// Deliberately excludes internal resolution_remarks (staff-only)
 $stmt = $conn->prepare(
-    'SELECT c.*, cat.category_name
+    'SELECT c.complaint_id, c.tracking_id, c.tracking_token, c.user_id, c.category_id,
+            c.title, c.description, c.image_path, c.priority, c.is_anonymous,
+            c.status, c.public_resolution_message, c.created_at, c.updated_at, c.resolved_at,
+            cat.category_name
      FROM complaints c
      LEFT JOIN categories cat ON c.category_id = cat.category_id
      WHERE c.complaint_id = ? AND c.user_id = ?
@@ -32,8 +36,9 @@ if ($result->num_rows !== 1) {
 
 $comp = $result->fetch_assoc();
 
+// Deliberately excludes internal history remarks (staff-only); displays only explicit public_message
 $histStmt = $conn->prepare(
-    'SELECT h.old_status, h.new_status, h.remarks, h.changed_at
+    'SELECT h.old_status, h.new_status, h.public_message, h.changed_at
      FROM complaint_status_history h
      WHERE h.complaint_id = ?
      ORDER BY h.changed_at DESC, h.history_id DESC'
@@ -42,7 +47,8 @@ $histStmt->bind_param('i', $id);
 $histStmt->execute();
 $historyRows = $histStmt->get_result()->fetch_all(MYSQLI_ASSOC);
 
-$imgUrl = uploadAssetUrl($comp['image_path'] ?? null, '');
+$hasImage = !empty($comp['image_path']) && resolveStoredAttachmentPath((string)$comp['image_path']) !== null;
+$imgUrl = $hasImage ? attachmentEndpointUrl((int)$comp['complaint_id'], '') : null;
 $assetPrefix = '';
 $pageTitle = 'Complaint ' . (string)$comp['tracking_id'];
 include __DIR__ . '/includes/header.php';
@@ -62,7 +68,7 @@ include __DIR__ . '/includes/header.php';
   <div class="d-flex flex-wrap justify-content-between align-items-start gap-2">
     <div>
       <h5 class="mb-1" data-testid="detail-title"><?php echo e($comp['title']); ?></h5>
-      <p class="text-muted small mb-0">Tracking ID: <strong data-testid="detail-tracking-id"><?php echo e($comp['tracking_id']); ?></strong></p>
+      <p class="text-muted small mb-0">Reference ID: <strong data-testid="detail-tracking-id"><?php echo e($comp['tracking_id']); ?></strong></p>
     </div>
     <div><?php echo getStatusBadge((string)$comp['status']); ?></div>
   </div>
@@ -94,11 +100,11 @@ include __DIR__ . '/includes/header.php';
     </div>
   </div>
 
-  <?php if (!empty($comp['resolution_remarks'])): ?>
+  <?php if (!empty($comp['public_resolution_message'])): ?>
     <hr>
-    <p class="mb-2"><strong>Admin Remarks:</strong></p>
-    <div class="alert alert-light border mb-0" data-testid="detail-remarks">
-      <?php echo nl2br(e($comp['resolution_remarks'])); ?>
+    <p class="mb-2"><strong>Resolution Update:</strong></p>
+    <div class="alert alert-light border mb-0" data-testid="detail-public-message">
+      <?php echo nl2br(e($comp['public_resolution_message'])); ?>
     </div>
   <?php endif; ?>
 
@@ -117,8 +123,8 @@ include __DIR__ . '/includes/header.php';
             </div>
             <small class="text-muted"><?php echo e(date('d M Y, h:i A', strtotime((string)$h['changed_at']))); ?></small>
           </div>
-          <?php if (!empty($h['remarks'])): ?>
-            <div class="small text-muted mt-1"><?php echo e($h['remarks']); ?></div>
+          <?php if (!empty($h['public_message'])): ?>
+            <div class="small text-muted mt-1"><?php echo e($h['public_message']); ?></div>
           <?php endif; ?>
         </li>
       <?php endforeach; ?>

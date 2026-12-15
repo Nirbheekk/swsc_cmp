@@ -758,11 +758,107 @@ function getPriorityBadge(string $priority): string {
 }
 
 // ============================================================
-// CENTRALIZED IMAGE UPLOAD HANDLING
+// CENTRALIZED PRIVATE IMAGE UPLOAD HANDLING (OUTSIDE WEB ROOT)
 // ============================================================
 
+/** Case-safe directory containment check (supports Windows and POSIX paths) */
+function isPathInsideDirectory(string $candidatePath, string $directoryPath): bool {
+    $normCand = rtrim(str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $candidatePath), DIRECTORY_SEPARATOR);
+    $normDir = rtrim(str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $directoryPath), DIRECTORY_SEPARATOR);
+    if ($normCand === '' || $normDir === '') {
+        return false;
+    }
+    if (DIRECTORY_SEPARATOR === '\\') {
+        $normCand = strtolower($normCand);
+        $normDir = strtolower($normDir);
+    }
+    return $normCand === $normDir || strpos($normCand, $normDir . DIRECTORY_SEPARATOR) === 0;
+}
+
 /**
- * Validate and store an uploaded image into PROJECT_ROOT/uploads with a random filename.
+ * Resolve the configured private attachment storage directory OUTSIDE the public web root.
+ * Fails safely (returns null) if configured inside PROJECT_ROOT or DOCUMENT_ROOT or not writable.
+ */
+function getPrivateUploadDir(bool $createIfMissing = true): ?string {
+    $configured = trim((string)getAppConfig('UPLOAD_STORAGE_DIR', ''));
+    if ($configured !== '') {
+        $candidate = $configured;
+    } else {
+        // Default sibling outside web root (e.g. C:\xampp\swsc_cmp_storage\uploads when web root is C:\xampp\htdocs)
+        $candidate = dirname(dirname(PROJECT_ROOT)) . DIRECTORY_SEPARATOR . 'swsc_cmp_storage' . DIRECTORY_SEPARATOR . 'uploads';
+    }
+
+    $webRoots = [PROJECT_ROOT];
+    $docRoot = realpath((string)($_SERVER['DOCUMENT_ROOT'] ?? ''));
+    if ($docRoot !== false && $docRoot !== '') {
+        $webRoots[] = $docRoot;
+    }
+
+    foreach ($webRoots as $root) {
+        if (isPathInsideDirectory($candidate, $root)) {
+            logAppError('UPLOAD_STORAGE_INSECURE', 'Private upload storage directory must not reside inside the public web root.');
+            return null;
+        }
+    }
+
+    if (!is_dir($candidate)) {
+        if (!$createIfMissing) {
+            return null;
+        }
+        if (!@mkdir($candidate, 0750, true) && !is_dir($candidate)) {
+            logAppError('UPLOAD_STORAGE_CREATE', 'Failed to create private upload storage directory.');
+            return null;
+        }
+    }
+
+    $resolved = realpath($candidate);
+    if ($resolved === false || !is_dir($resolved) || !is_writable($resolved)) {
+        logAppError('UPLOAD_STORAGE_UNWRITABLE', 'Private upload storage directory is unavailable or not writable.');
+        return null;
+    }
+
+    foreach ($webRoots as $root) {
+        if (isPathInsideDirectory($resolved, $root)) {
+            logAppError('UPLOAD_STORAGE_INSECURE', 'Resolved private upload storage path points inside the public web root.');
+            return null;
+        }
+    }
+
+    return $resolved;
+}
+
+/**
+ * Extract and strictly validate a server-generated attachment filename.
+ * Rejects any directory traversal, slashes, or disallowed extensions.
+ */
+function normalizeAttachmentFilename(?string $storedPath): ?string {
+    if ($storedPath === null || trim($storedPath) === '') {
+        return null;
+    }
+    $clean = str_replace('\\', '/', trim($storedPath));
+    $clean = preg_replace('#^(?:\.\./)+#', '', $clean);
+    $clean = ltrim((string)$clean, '/');
+    if (strpos($clean, '..') !== false) {
+        return null;
+    }
+    if (strpos($clean, 'private/') === 0) {
+        $filename = substr($clean, strlen('private/'));
+    } elseif (strpos($clean, 'uploads/') === 0) {
+        $filename = substr($clean, strlen('uploads/'));
+    } else {
+        $filename = $clean;
+    }
+    if ($filename === '' || strpos($filename, '/') !== false) {
+        return null;
+    }
+    if (!preg_match('/^[a-zA-Z0-9_-]+\.(?:jpg|jpeg|png|gif|webp)$/i', $filename)) {
+        return null;
+    }
+    return $filename;
+}
+
+/**
+ * Validate and store an uploaded image into private storage outside the public web root.
  * Always distinguishes between no file uploaded vs upload/validation errors.
  *
  * @return array{status: 'none'|'ok'|'error', path: ?string, error: ?string}
@@ -837,31 +933,30 @@ function handleImageUpload(string $fileKey): array {
         return ['status' => 'error', 'path' => null, 'error' => 'Uploaded file is not a valid image.'];
     }
 
-    $uploadDir = PROJECT_ROOT . '/uploads';
-    if (!is_dir($uploadDir) && !mkdir($uploadDir, 0755, true) && !is_dir($uploadDir)) {
-        logAppError('UPLOAD_DIR', 'Could not create uploads directory.');
-        return ['status' => 'error', 'path' => null, 'error' => 'Could not prepare upload storage directory.'];
+    $privateDir = getPrivateUploadDir(true);
+    if ($privateDir === null) {
+        return ['status' => 'error', 'path' => null, 'error' => 'Attachment storage is not available. Please contact an administrator.'];
     }
 
     $canonicalExt = ($ext === 'jpeg') ? 'jpg' : $ext;
     $randomName = time() . '_' . bin2hex(random_bytes(10)) . '.' . $canonicalExt;
-    $absoluteTarget = $uploadDir . '/' . $randomName;
+    $absoluteTarget = $privateDir . DIRECTORY_SEPARATOR . $randomName;
 
     if (!move_uploaded_file($tmpName, $absoluteTarget)) {
         logAppError('UPLOAD_MOVE', 'move_uploaded_file failed for ' . $randomName);
         return ['status' => 'error', 'path' => null, 'error' => 'Failed to save uploaded image.'];
     }
-    @chmod($absoluteTarget, 0644);
+    @chmod($absoluteTarget, 0640);
 
     return [
         'status' => 'ok',
-        'path'   => 'uploads/' . $randomName,
+        'path'   => 'private/' . $randomName,
         'error'  => null,
     ];
 }
 
 /** Backward-compatible wrapper around handleImageUpload() */
-function saveUploadedImage(string $fileKey, string $destDir = 'uploads') {
+function saveUploadedImage(string $fileKey, string $destDir = 'private') {
     $res = handleImageUpload($fileKey);
     if ($res['status'] === 'none') {
         return null;
@@ -869,47 +964,64 @@ function saveUploadedImage(string $fileKey, string $destDir = 'uploads') {
     return $res['status'] === 'ok' ? $res['path'] : false;
 }
 
-/** Normalize stored image path (including legacy '../uploads/...') and reject traversal */
+/** Normalize stored attachment reference (supports private/ and legacy uploads/ paths) */
 function normalizeUploadPath(?string $storedPath): ?string {
-    if ($storedPath === null || trim($storedPath) === '') {
+    $filename = normalizeAttachmentFilename($storedPath);
+    if ($filename === null) {
         return null;
     }
-    $clean = str_replace('\\', '/', trim($storedPath));
-    $clean = preg_replace('#^(?:\.\./)+#', '', $clean);
-    $clean = ltrim((string)$clean, '/');
-    if (strpos($clean, 'uploads/') !== 0 || strpos($clean, '..') !== false) {
-        return null;
-    }
-    $filename = substr($clean, strlen('uploads/'));
-    if ($filename === '' || strpos($filename, '/') !== false) {
-        return null;
+    $clean = str_replace('\\', '/', trim((string)$storedPath));
+    if (strpos($clean, 'private/') === 0) {
+        return 'private/' . $filename;
     }
     return 'uploads/' . $filename;
 }
 
-/** Build a safe browser-accessible relative URL for a stored upload */
-function uploadAssetUrl(?string $storedPath, string $prefix = ''): ?string {
-    $norm = normalizeUploadPath($storedPath);
-    if ($norm === null) {
+/**
+ * Resolve a stored attachment reference to an absolute file path inside private storage
+ * (with read-only fallback to legacy PROJECT_ROOT/uploads for un-migrated files).
+ */
+function resolveStoredAttachmentPath(?string $storedPath): ?string {
+    $filename = normalizeAttachmentFilename($storedPath);
+    if ($filename === null) {
         return null;
     }
-    return $prefix . $norm;
+
+    $privateDir = getPrivateUploadDir(false);
+    if ($privateDir !== null) {
+        $cand = $privateDir . DIRECTORY_SEPARATOR . $filename;
+        $real = realpath($cand);
+        if ($real !== false && isPathInsideDirectory($real, $privateDir) && is_file($real)) {
+            return $real;
+        }
+    }
+
+    // Legacy fallback for un-migrated files still under PROJECT_ROOT/uploads (direct HTTP access blocked)
+    $clean = str_replace('\\', '/', trim((string)$storedPath));
+    if (strpos($clean, 'private/') !== 0) {
+        $legacyRoot = realpath(PROJECT_ROOT . DIRECTORY_SEPARATOR . 'uploads');
+        if ($legacyRoot !== false) {
+            $candLegacy = $legacyRoot . DIRECTORY_SEPARATOR . $filename;
+            $realLegacy = realpath($candLegacy);
+            if ($realLegacy !== false && isPathInsideDirectory($realLegacy, $legacyRoot) && is_file($realLegacy)) {
+                return $realLegacy;
+            }
+        }
+    }
+
+    return null;
 }
 
-/** Safely delete a stored upload file only if its realpath is strictly inside PROJECT_ROOT/uploads */
+/** Build the authorized attachment endpoint URL for a complaint */
+function attachmentEndpointUrl(int $complaintId, string $prefix = ''): string {
+    return $prefix . 'attachment.php?id=' . $complaintId;
+}
+
+/** Safely delete a stored upload file only inside private storage or legacy uploads directory */
 function deleteStoredUpload(?string $storedPath): void {
-    $norm = normalizeUploadPath($storedPath);
-    if ($norm === null) {
-        return;
-    }
-    $uploadsRoot = realpath(PROJECT_ROOT . '/uploads');
-    $targetReal = realpath(PROJECT_ROOT . '/' . $norm);
-    if ($uploadsRoot === false || $targetReal === false) {
-        return;
-    }
-    $rootPrefix = rtrim($uploadsRoot, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
-    if (strpos($targetReal, $rootPrefix) === 0 && is_file($targetReal)) {
-        unlink($targetReal);
+    $resolved = resolveStoredAttachmentPath($storedPath);
+    if ($resolved !== null && is_file($resolved)) {
+        unlink($resolved);
     }
 }
 
@@ -1143,13 +1255,13 @@ function notifyAdminNewComplaint(string $trackingId, string $title, string $prio
     return sendEmail((string)getAppConfig('ADMIN_EMAILS', ''), $subject, $body);
 }
 
-function notifyUserStatusChange(string $email, string $fullName, string $trackingId, string $title, string $status, string $remarks = ''): bool {
+function notifyUserStatusChange(string $email, string $fullName, string $trackingId, string $title, string $status, string $publicMessage = ''): bool {
     $subject = "Complaint Status Updated - $trackingId";
     $bodyHtml = "<p>Dear <strong>" . e($fullName) . "</strong>,</p>
         <p>The status of your complaint <strong>" . e($trackingId) . "</strong> has been updated.</p>
         <p><strong>Complaint:</strong> " . e($title) . "<br>
         <strong>New Status:</strong> <span style='color:#0d6efd;font-weight:bold;'>" . e($status) . "</span></p>" .
-        ($remarks !== '' ? "<p><strong>Admin Remarks:</strong> " . nl2br(e($remarks)) . "</p>" : '') .
+        ($publicMessage !== '' ? "<p><strong>Resolution Update:</strong> " . nl2br(e($publicMessage)) . "</p>" : '') .
         "<p>You can track live progress anytime by logging in or using your Private Tracking Token.</p>";
     $body = emailTemplate('Complaint Status Updated', 'Progress update on your complaint.', $bodyHtml, 'Open Tracking Page', getBaseUrl() . '/track.php');
     return sendEmail($email, $subject, $body);

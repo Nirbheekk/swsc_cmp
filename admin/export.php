@@ -12,7 +12,10 @@ $sql = "SELECT c.tracking_id, c.title, c.description, COALESCE(cat.category_name
                c.priority, c.status,
                CASE WHEN c.is_anonymous = 1 THEN 'Anonymous' ELSE COALESCE(u.full_name, 'Unknown') END AS submitted_by,
                CASE WHEN c.is_anonymous = 1 THEN '' ELSE COALESCE(u.email, '') END AS email,
-               c.created_at, COALESCE(c.resolution_remarks, '') AS remarks, COALESCE(c.resolved_at, '') AS resolved_at
+               c.created_at,
+               COALESCE(c.resolution_remarks, '') AS internal_remarks,
+               COALESCE(c.public_resolution_message, '') AS public_message,
+               COALESCE(c.resolved_at, '') AS resolved_at
         FROM complaints c
         LEFT JOIN users u ON c.user_id = u.user_id
         LEFT JOIN categories cat ON c.category_id = cat.category_id
@@ -43,7 +46,8 @@ fputcsv($out, [
     'Submitted By',
     'Email',
     'Submitted At',
-    'Resolution Remarks',
+    'Internal Admin Remarks',
+    'Public Resolution Message',
     'Resolved At',
 ]);
 

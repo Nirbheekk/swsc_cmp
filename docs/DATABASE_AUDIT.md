@@ -67,6 +67,15 @@ All changes were implemented in two forward-only, idempotent migration scripts a
   - **Existing SET NULL clone & live `swsc_cmp_db`**: Left `complaints_ibfk_1` untouched; live counts verified unchanged (`users: 6`, `complaints: 8`, `categories: 13`, `complaint_status_history: 1`).
 - **Rollback**: Restore pre-migration SQL backup, or (only if no `NULL` `user_id` rows exist) drop `fk_complaints_user_set_null`, set `user_id INT NOT NULL`, and re-add `ON DELETE CASCADE`.
 
+### `migrations/005_public_resolution_message.sql`
+- **Purpose**: Separate staff-only internal remarks (`complaints.resolution_remarks`, `complaint_status_history.remarks`) from optional public/submitter updates (`complaints.public_resolution_message`, `complaint_status_history.public_message`), and add `users.reset_email_sent` to track reset email delivery status.
+- **Data Preservation**: Existing `resolution_remarks` remain strictly internal and untouched (never copied into `public_resolution_message`).
+- **Verification**:
+  - Fresh `database.sql` + migration 005: PASS.
+  - Pre-005 clone + idempotent double-run: PASS (`users: 6`, `categories: 13`, `complaints: 8`, `complaint_status_history: 1`, `internal_preserved: 3`, `public_copied: 0`, `complaints_ibfk_1 -> SET NULL` preserved).
+  - Live `swsc_cmp_db`: PASS (exact counts preserved, `internal_preserved: 3`, `public_copied: 0`).
+- **Rollback**: Restore `swsc_cmp_db_pre005_<ts>.sql`, or run `ALTER TABLE complaints DROP COLUMN IF EXISTS public_resolution_message; ALTER TABLE complaint_status_history DROP COLUMN IF EXISTS public_message; ALTER TABLE users DROP COLUMN IF EXISTS reset_email_sent;`.
+
 ---
 
 ## 2B. Institutional Data Retention, Deactivation & Privacy Scope
@@ -96,7 +105,7 @@ All changes were implemented in two forward-only, idempotent migration scripts a
 ### Additional Data Notes
 - **Legacy MD5 Account (`user_id = 2`)**: Confirmed 1 existing student record stores a 32-character hexadecimal MD5 hash while the remaining 5 accounts store 60-character bcrypt (`$2y$`) hashes. `verifyPassword()` verifies MD5 timing-safely via `hash_equals()` and immediately upgrades the stored hash to bcrypt on next login (verified by Playwright `tests/auth/login.spec.ts`), or the user can reset via `forgot_password.php`.
 - **Roll-Forward & Restore**:
-  - Apply migrations sequentially: `001_audit_hardening.sql` → `002_enforce_tracking_token_not_null.sql` → `003_security_remediation.sql` → `004_fix_complaints_user_fk.sql`.
+  - Apply migrations sequentially: `001_audit_hardening.sql` → `002_enforce_tracking_token_not_null.sql` → `003_security_remediation.sql` → `004_fix_complaints_user_fk.sql` → `005_public_resolution_message.sql`.
   - Restore from backup if required: `Get-Content swsc_cmp_backup.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db`.
 
 ---

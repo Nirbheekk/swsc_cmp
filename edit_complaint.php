@@ -131,7 +131,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
 }
 
 $cats = $conn->query('SELECT category_id, category_name FROM categories ORDER BY category_name ASC');
-$currentImgUrl = uploadAssetUrl($comp['image_path'] ?? null, '');
+$hasCurrentImg = !empty($comp['image_path']) && resolveStoredAttachmentPath((string)$comp['image_path']) !== null;
+$currentImgUrl = $hasCurrentImg ? attachmentEndpointUrl((int)$comp['complaint_id'], '') : null;
 $assetPrefix = '';
 $pageTitle = 'Edit Complaint';
 include __DIR__ . '/includes/header.php';

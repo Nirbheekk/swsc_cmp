@@ -35,36 +35,40 @@ $error = null;
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     csrfCheck();
     $status = (string)($_POST['status'] ?? '');
-    $remarks = trim((string)($_POST['resolution_remarks'] ?? ''));
+    $internalRemarks = trim((string)($_POST['resolution_remarks'] ?? ''));
+    $publicMessage = trim((string)($_POST['public_resolution_message'] ?? ''));
     $validStatuses = ['Pending', 'Under Review', 'In Progress', 'Resolved', 'Rejected'];
 
     if (!in_array($status, $validStatuses, true)) {
         $error = 'Invalid status selected.';
-    } elseif (mb_strlen($remarks) > 5000) {
-        $error = 'Resolution remarks must be 5000 characters or fewer.';
+    } elseif (mb_strlen($internalRemarks) > 5000) {
+        $error = 'Internal administrator remarks must be 5000 characters or fewer.';
+    } elseif (mb_strlen($publicMessage) > 2000) {
+        $error = 'Public resolution message must be 2000 characters or fewer.';
     } else {
         $oldStatus = (string)$comp['status'];
         $adminId = (int)$_SESSION['user_id'];
+        $publicMessageDb = ($publicMessage !== '') ? $publicMessage : null;
 
         $conn->begin_transaction();
         try {
             if ($status === 'Resolved') {
                 $update = $conn->prepare(
-                    'UPDATE complaints SET status = ?, resolution_remarks = ?, resolved_at = NOW() WHERE complaint_id = ?'
+                    'UPDATE complaints SET status = ?, resolution_remarks = ?, public_resolution_message = ?, resolved_at = NOW() WHERE complaint_id = ?'
                 );
             } else {
                 // Explicitly clear resolved_at when transitioning away from Resolved (history preserves prior resolution)
                 $update = $conn->prepare(
-                    'UPDATE complaints SET status = ?, resolution_remarks = ?, resolved_at = NULL WHERE complaint_id = ?'
+                    'UPDATE complaints SET status = ?, resolution_remarks = ?, public_resolution_message = ?, resolved_at = NULL WHERE complaint_id = ?'
                 );
             }
-            $update->bind_param('ssi', $status, $remarks, $id);
+            $update->bind_param('sssi', $status, $internalRemarks, $publicMessageDb, $id);
             $update->execute();
 
             $hist = $conn->prepare(
-                'INSERT INTO complaint_status_history (complaint_id, old_status, new_status, changed_by, remarks) VALUES (?, ?, ?, ?, ?)'
+                'INSERT INTO complaint_status_history (complaint_id, old_status, new_status, changed_by, remarks, public_message) VALUES (?, ?, ?, ?, ?, ?)'
             );
-            $hist->bind_param('issis', $id, $oldStatus, $status, $adminId, $remarks);
+            $hist->bind_param('ississ', $id, $oldStatus, $status, $adminId, $internalRemarks, $publicMessageDb);
             $hist->execute();
 
             $conn->commit();
@@ -72,6 +76,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             // Reload fresh state after update
             $comp = $fetchComplaint($conn, $id) ?? $comp;
 
+            // Email submitter ONLY the explicit public resolution message (never internal staff remarks)
             $mailOk = true;
             if ((int)$comp['is_anonymous'] !== 1 && !empty($comp['email'])) {
                 $mailOk = notifyUserStatusChange(
@@ -80,7 +85,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                     (string)$comp['tracking_id'],
                     (string)$comp['title'],
                     $status,
-                    $remarks
+                    $publicMessage
                 );
             }
 
@@ -97,7 +102,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
 }
 
 $histStmt = $conn->prepare(
-    'SELECT h.old_status, h.new_status, h.remarks, h.changed_at, u.full_name AS actor_name
+    'SELECT h.old_status, h.new_status, h.remarks, h.public_message, h.changed_at, u.full_name AS actor_name
      FROM complaint_status_history h
      LEFT JOIN users u ON h.changed_by = u.user_id
      WHERE h.complaint_id = ?
@@ -107,7 +112,8 @@ $histStmt->bind_param('i', $id);
 $histStmt->execute();
 $historyRows = $histStmt->get_result()->fetch_all(MYSQLI_ASSOC);
 
-$imgUrl = uploadAssetUrl($comp['image_path'] ?? null, '../');
+$hasImage = !empty($comp['image_path']) && resolveStoredAttachmentPath((string)$comp['image_path']) !== null;
+$imgUrl = $hasImage ? attachmentEndpointUrl((int)$comp['complaint_id'], '../') : null;
 
 include __DIR__ . '/../includes/header.php';
 ?>
@@ -129,7 +135,7 @@ include __DIR__ . '/../includes/header.php';
   <div class="row g-4">
     <div class="col-md-8">
       <h5><?php echo e($comp['title']); ?></h5>
-      <p><strong>Tracking ID:</strong> <span data-testid="admin-tracking-id"><?php echo e($comp['tracking_id']); ?></span></p>
+      <p><strong>Reference ID:</strong> <span data-testid="admin-tracking-id"><?php echo e($comp['tracking_id']); ?></span></p>
       <p><strong>Category:</strong> <?php echo e($comp['category_name'] ?? 'Uncategorized'); ?></p>
       <p><strong>Priority:</strong> <?php echo getPriorityBadge((string)$comp['priority']); ?></p>
       <p><strong>Status:</strong> <span data-testid="admin-current-status"><?php echo getStatusBadge((string)$comp['status']); ?></span></p>
@@ -137,7 +143,7 @@ include __DIR__ . '/../includes/header.php';
         <?php if ((int)$comp['is_anonymous'] === 1): ?>
           <span class="badge bg-dark">Anonymous User</span>
         <?php else: ?>
-          <?php echo e($comp['full_name'] ?? 'Unknown'); ?> <span class="badge bg-secondary"><?php echo e(ucfirst((string)($comp['role'] ?? ''))); ?></span><br>
+          <?php echo e($comp['full_name'] ?? 'Former / Unknown User'); ?> <span class="badge bg-secondary"><?php echo e(ucfirst((string)($comp['role'] ?? 'N/A'))); ?></span><br>
           <small>Email: <?php echo e($comp['email'] ?? ''); ?> | Phone: <?php echo e($comp['phone'] ?? ''); ?></small>
         <?php endif; ?>
       </p>
@@ -156,8 +162,14 @@ include __DIR__ . '/../includes/header.php';
 
       <?php if (!empty($comp['resolution_remarks'])): ?>
         <hr>
-        <p class="mb-1"><strong>Resolution Remarks:</strong></p>
+        <p class="mb-1"><strong>Internal Admin Remarks</strong> <span class="badge bg-secondary">Staff Only</span></p>
         <p data-testid="admin-remarks-display"><?php echo nl2br(e($comp['resolution_remarks'])); ?></p>
+      <?php endif; ?>
+
+      <?php if (!empty($comp['public_resolution_message'])): ?>
+        <hr>
+        <p class="mb-1"><strong>Public Resolution Message</strong> <span class="badge bg-info text-dark">Visible on Tracking &amp; to Submitter</span></p>
+        <p data-testid="admin-public-message-display"><?php echo nl2br(e($comp['public_resolution_message'])); ?></p>
       <?php endif; ?>
     </div>
     <div class="col-md-4">
@@ -182,8 +194,14 @@ include __DIR__ . '/../includes/header.php';
         </select>
       </div>
       <div class="col-12 col-md-8">
-        <label for="admin-remarks-input" class="form-label">Resolution Remarks</label>
+        <label for="admin-remarks-input" class="form-label">Internal Admin Remarks <span class="badge bg-secondary">Private / Staff Only</span></label>
         <textarea id="admin-remarks-input" name="resolution_remarks" class="form-control" rows="2" maxlength="5000" data-testid="remarks-input"><?php echo e($comp['resolution_remarks'] ?? ''); ?></textarea>
+        <small class="text-muted">Stored for internal college staff review only. Never displayed on the public tracking page or submitter view.</small>
+      </div>
+      <div class="col-12">
+        <label for="admin-public-message-input" class="form-label">Public Resolution Message <span class="badge bg-info text-dark">Optional — Public &amp; Submitter Visible</span></label>
+        <textarea id="admin-public-message-input" name="public_resolution_message" class="form-control" rows="2" maxlength="2000" placeholder="Optional non-sensitive update safe to share publicly and via email..." data-testid="public-message-input"><?php echo e($comp['public_resolution_message'] ?? ''); ?></textarea>
+        <small class="text-muted">Leave blank if you do not want a message displayed on public tracking. Do not enter personal names, phone numbers, or sensitive internal notes here.</small>
       </div>
     </div>
     <div class="mt-3 d-flex flex-wrap gap-2">
@@ -211,7 +229,10 @@ include __DIR__ . '/../includes/header.php';
             <small class="text-muted"><?php echo e(date('d M Y, h:i A', strtotime((string)$h['changed_at']))); ?></small>
           </div>
           <?php if (!empty($h['remarks'])): ?>
-            <div class="small text-muted mt-1"><?php echo e($h['remarks']); ?></div>
+            <div class="small text-muted mt-1"><strong>Internal:</strong> <?php echo e($h['remarks']); ?></div>
+          <?php endif; ?>
+          <?php if (!empty($h['public_message'])): ?>
+            <div class="small text-primary mt-1"><strong>Public:</strong> <?php echo e($h['public_message']); ?></div>
           <?php endif; ?>
         </li>
       <?php endforeach; ?>

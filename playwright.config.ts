@@ -1,10 +1,12 @@
 import { defineConfig, devices, chromium } from '@playwright/test';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 
 const phpBin = process.env.PHP_BIN || 'C:\\xampp\\php\\php.exe';
 const testPort = process.env.SWSC_TEST_PORT || '8089';
 const baseURL = process.env.BASE_URL || `http://127.0.0.1:${testPort}`;
+const privateUploadTestDir = process.env.SWSC_UPLOAD_STORAGE_DIR || path.join(os.tmpdir(), 'swsc_cmp_pw_private_uploads');
 
 function resolveChromiumExecutable(): string | undefined {
   if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH) {
@@ -76,6 +78,7 @@ export default defineConfig({
       SWSC_BASE_URL: baseURL,
       SWSC_ADMIN_EMAILS: 'admin@test.swsc.local',
       SWSC_SESSION_TIMEOUT: '1800',
+      SWSC_UPLOAD_STORAGE_DIR: privateUploadTestDir,
     },
   },
   projects: [
