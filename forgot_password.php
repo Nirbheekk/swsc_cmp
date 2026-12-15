@@ -37,25 +37,22 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
 
                     if ($result->num_rows === 1) {
                         $user = $result->fetch_assoc();
-                        $rawToken = bin2hex(random_bytes(32));
-                        $tokenHash = hashResetToken($rawToken);
-
-                        $update = $conn->prepare('UPDATE users SET reset_token = ?, reset_expires = DATE_ADD(NOW(), INTERVAL 1 HOUR), reset_email_sent = 0 WHERE user_id = ?');
                         $uid = (int)$user['user_id'];
-                        $update->bind_param('si', $tokenHash, $uid);
-                        $update->execute();
-
-                        $mailOk = notifyPasswordReset((string)$user['email'], (string)$user['full_name'], $rawToken);
-                        if ($mailOk) {
-                            $markSent = $conn->prepare('UPDATE users SET reset_email_sent = 1 WHERE user_id = ? AND reset_token = ?');
-                            $markSent->bind_param('is', $uid, $tokenHash);
-                            $markSent->execute();
-                        } else {
-                            // Clear undelivered token so no unusable secret lingers
-                            $clearUndelivered = $conn->prepare('UPDATE users SET reset_token = NULL, reset_expires = NULL, reset_email_sent = 0 WHERE user_id = ? AND reset_token = ?');
-                            $clearUndelivered->bind_param('is', $uid, $tokenHash);
-                            $clearUndelivered->execute();
+                        $outcome = issuePasswordResetWithDeliveryState(
+                            $conn,
+                            $uid,
+                            (string)$user['email'],
+                            (string)$user['full_name'],
+                            false
+                        );
+                        if ($outcome['status'] === 'already_active') {
+                            logSecurityEvent('PASSWORD_RESET_SKIPPED_ACTIVE', 'user_id=' . $uid . ' state=' . (string)($outcome['reason'] ?? 'active'));
+                        } elseif ($outcome['status'] === 'mail_failed') {
                             logSecurityEvent('PASSWORD_RESET_MAIL_FAILED', 'user_id=' . $uid);
+                        } elseif ($outcome['status'] === 'sent_state_unconfirmed') {
+                            logSecurityEvent('PASSWORD_RESET_STATE_UNCONFIRMED', 'user_id=' . $uid);
+                        } elseif ($outcome['status'] === 'claim_failed') {
+                            logSecurityEvent('PASSWORD_RESET_CLAIM_FAILED', 'user_id=' . $uid);
                         }
                     }
                     $success = $genericInfo;

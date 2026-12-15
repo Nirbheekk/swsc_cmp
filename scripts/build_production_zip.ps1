@@ -59,7 +59,7 @@ $allowedPatterns = @(
     '^swsc_cmp/logs/\.htaccess$',
     '^swsc_cmp/migrations/(\.htaccess|[0-9]{3}_[^/]+\.sql)$',
     '^swsc_cmp/uploads/(\.htaccess|\.gitkeep)$',
-    '^swsc_cmp/scripts/migrate_uploads_to_private\.php$',
+    '^swsc_cmp/scripts/(\.htaccess|migrate_uploads_to_private\.php|preflight\.php)$',
     '^swsc_cmp/docs/DEPLOYMENT_CHECKLIST\.md$'
 )
 
@@ -143,7 +143,10 @@ try {
         'swsc_cmp/migrations/003_security_remediation.sql',
         'swsc_cmp/migrations/004_fix_complaints_user_fk.sql',
         'swsc_cmp/migrations/005_public_resolution_message.sql',
+        'swsc_cmp/migrations/006_reset_delivery_state.sql',
+        'swsc_cmp/scripts/.htaccess',
         'swsc_cmp/scripts/migrate_uploads_to_private.php',
+        'swsc_cmp/scripts/preflight.php',
         'swsc_cmp/docs/DEPLOYMENT_CHECKLIST.md'
     )
 
@@ -172,10 +175,45 @@ try {
         'backup.*\.sql$'
     )
 
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($e in $entries) {
+        if ($e -match '(^|/)\.\.(/|$)') {
+            $violations.Add("PATH_TRAVERSAL_ENTRY: $e")
+        }
+        if (-not $seen.Add($e)) {
+            $violations.Add("DUPLICATE_ENTRY: $e")
+        }
         foreach ($pat in $forbiddenPatterns) {
             if ($e -match $pat) {
                 $violations.Add("FORBIDDEN_ENTRY: $e (matched $pat)")
+            }
+        }
+    }
+
+    # Verify mail_config.example.php has placeholder-only password
+    $exEntry = $auditZip.GetEntry('swsc_cmp/includes/mail_config.example.php')
+    if ($null -ne $exEntry) {
+        $exSr = New-Object System.IO.StreamReader($exEntry.Open())
+        try {
+            $exText = $exSr.ReadToEnd()
+            if ($exText -notmatch "define\('MAIL_PASSWORD',\s*''\)") {
+                $violations.Add('NON_PLACEHOLDER_MAIL_EXAMPLE: MAIL_PASSWORD is not empty in mail_config.example.php')
+            }
+        } finally {
+            $exSr.Dispose()
+        }
+    }
+
+    # Verify no hardcoded local XAMPP paths in runtime PHP/JS/CSS
+    foreach ($ze in $auditZip.Entries) {
+        if ($ze.FullName -match '^swsc_cmp/(?:[^/]+\.php|(?:admin|student|teacher|includes)/[^/]+\.php|css/style\.css|js/app\.js)$') {
+            $srLoc = New-Object System.IO.StreamReader($ze.Open())
+            try {
+                if ($srLoc.ReadToEnd() -match '(?i)C:[\\/]xampp[\\/]htdocs') {
+                    $violations.Add("LOCAL_PATH_LEAK: $($ze.FullName)")
+                }
+            } finally {
+                $srLoc.Dispose()
             }
         }
     }
@@ -204,9 +242,11 @@ try {
         }
     }
 
+    $sha256 = (Get-FileHash -Path $OutputPath -Algorithm SHA256).Hash.ToLowerInvariant()
     Write-Output "PRODUCTION_ZIP=$OutputPath"
     Write-Output "ARCHIVE_REF=$Ref ($shortSha)"
     Write-Output "TOTAL_FILES=$($entries.Count)"
+    Write-Output "SHA256=$sha256"
     Write-Output "VIOLATIONS=$($violations.Count)"
 
     if ($violations.Count -gt 0) {

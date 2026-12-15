@@ -1,0 +1,2 @@
+# Block all direct HTTP access to CLI administrative and migration scripts
+Require all denied

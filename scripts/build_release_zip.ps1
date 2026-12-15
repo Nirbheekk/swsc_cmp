@@ -60,7 +60,14 @@ try {
         '\.jsonl$'
     )
 
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($entry in $entries) {
+        if ($entry -match '(^|/)\.\.(/|$)') {
+            $violations.Add("PATH_TRAVERSAL_ENTRY: $entry")
+        }
+        if (-not $seen.Add($entry)) {
+            $violations.Add("DUPLICATE_ENTRY: $entry")
+        }
         if ($entry.EndsWith('/')) { continue }
         foreach ($pat in $forbiddenPatterns) {
             if ($entry -match $pat) {
@@ -69,9 +76,35 @@ try {
         }
     }
 
-    # Verify required safe template is included
+    # Verify required safe template is included and has empty MAIL_PASSWORD placeholder
     if (-not ($entries -contains 'swsc_cmp/includes/mail_config.example.php')) {
         $violations.Add('MISSING_REQUIRED: swsc_cmp/includes/mail_config.example.php')
+    } else {
+        $exEntry = $zip.GetEntry('swsc_cmp/includes/mail_config.example.php')
+        $exSr = New-Object System.IO.StreamReader($exEntry.Open())
+        try {
+            $exText = $exSr.ReadToEnd()
+            if ($exText -notmatch "define\('MAIL_PASSWORD',\s*''\)") {
+                $violations.Add('NON_PLACEHOLDER_MAIL_EXAMPLE: MAIL_PASSWORD is not empty in mail_config.example.php')
+            }
+        } finally {
+            $exSr.Dispose()
+        }
+    }
+
+    # Verify no hardcoded local Windows XAMPP path leaks in runtime PHP/JS/CSS
+    foreach ($ze in $zip.Entries) {
+        if ($ze.FullName -match '^swsc_cmp/(?:[^/]+\.php|(?:admin|student|teacher|includes)/[^/]+\.php|css/style\.css|js/app\.js)$') {
+            $srLoc = New-Object System.IO.StreamReader($ze.Open())
+            try {
+                $txtLoc = $srLoc.ReadToEnd()
+                if ($txtLoc -match '(?i)C:[\\/]xampp[\\/]htdocs') {
+                    $violations.Add("LOCAL_PATH_LEAK: $($ze.FullName)")
+                }
+            } finally {
+                $srLoc.Dispose()
+            }
+        }
     }
 
     # If a local git-ignored includes/mail_config.php exists, verify its secret never appears in any ZIP entry
@@ -99,9 +132,11 @@ try {
         }
     }
 
+    $sha256 = (Get-FileHash -Path $OutputPath -Algorithm SHA256).Hash.ToLowerInvariant()
     Write-Output "RELEASE_ZIP=$OutputPath"
     Write-Output "ARCHIVE_REF=$Ref ($shortSha)"
     Write-Output "TOTAL_FILES=$($entries.Count)"
+    Write-Output "SHA256=$sha256"
     Write-Output "VIOLATIONS=$($violations.Count)"
 
     if ($violations.Count -gt 0) {

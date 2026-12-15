@@ -2,11 +2,11 @@
 
 ## 1. Summary
 
-- **Total Functional / Architectural / UI Bugs Discovered**: 15
-- **Total Functional / Architectural / UI Bugs Fixed**: 15
-- **Total Security & Privacy Issues Discovered**: 26 (14 Round-1 + 12 Round-2/3 remediations; see `docs/SECURITY_AUDIT.md`)
-- **Total Security & Privacy Issues Fixed**: 26
-- **PHP Syntax Errors**: 0 across all 31 PHP files (30 runtime/script files + 1 PHP unit test suite)
+- **Total Functional / Architectural / UI Bugs Discovered**: 17
+- **Total Functional / Architectural / UI Bugs Fixed**: 17
+- **Total Security & Privacy Issues Discovered**: 31 (14 Round-1 + 17 Round-2/3/Final remediations; see `docs/SECURITY_AUDIT.md`)
+- **Total Security & Privacy Issues Fixed**: 31
+- **PHP Syntax Errors**: 0 across all 36 PHP files (including runtime pages, mailer, CLI scripts, and PHP unit/drill tests)
 
 ---
 
@@ -29,3 +29,5 @@
 | BUG-13 | Medium | `index.php`, `login.php`, `register.php`, `forgot_password.php`, `reset_password.php`, `track.php`, `student/view.php`, `teacher/view.php`, `admin/dashboard.php`, `admin/complaints.php` | Missing `<meta name="viewport">`, missing Bootstrap Icons on auth/tracking pages, missing mobile navbar toggler on `index.php`, missing `.table-responsive` wrappers, auth-unaware home navbar, missing pagination, and missing "New Complaint"/"Anonymous" elements on `teacher/view.php`. | Added viewport meta, Bootstrap Icons, responsive navbar toggler with auth-aware Dashboard/POST Logout, `.table-responsive` on all tables, pagination on list views, and full feature parity for teachers. | `tests/responsive/*` across 360px, 390px, 768px, 1024px, 1366px, 1920px |
 | BUG-14 | Medium | `admin/dashboard.php`, `student/dashboard.php`, `teacher/dashboard.php`, `admin/complaints.php`, `admin/export.php` | Dashboards executed 3–4 separate `COUNT(*)` queries; `admin/complaints.php` and `admin/export.php` duplicated filter logic without date/search filters. | Consolidated dashboard stats into single conditional aggregation queries and centralized filtering in `buildComplaintFilters()` shared by both list and export. | `tests/admin/admin-dashboard.spec.ts`, `complaint-management.spec.ts`, `csv-export.spec.ts` |
 | BUG-15 | Low-Medium | Project root, HTML templates, `includes/db.php`, `database.sql` | Missing `favicon.ico` caused HTTP 404 requests on every browser load; `SWSC_MAIL_ENCRYPTION` env var alias not supported; `complaints.tracking_token` remained nullable. | Added `favicon.svg` + `favicon.ico` and linked across all templates; added `SWSC_MAIL_ENCRYPTION` support in `getMailEncryption()`; enforced `tracking_token NOT NULL` via `migrations/002_enforce_tracking_token_not_null.sql`. | `tests/auth/registration.spec.ts`, `tests/admin/email-settings.spec.ts`, fresh-install & migration tests |
+| BUG-16 | High | `forgot_password.php`, `admin/users.php`, `reset_password.php`, `includes/db.php` | Post-SMTP `UPDATE users SET reset_email_sent = 1` did not verify execution or `affected_rows === 1`; public `forgot_password.php` and concurrent public/admin reset requests could overwrite an active delivered reset token; failed teacher invitation emails displayed a green success banner. | Added Migration 006 (`reset_delivery_state` + `reset_requested_at`) and centralized `issuePasswordResetWithDeliveryState()` / `finalizePasswordResetDeliveryState()` with atomic non-blocking claims (no DB tx during SMTP), checked post-SMTP updates, honest `sent_state_unconfirmed` handling, and warning banner for failed invite delivery. | `tests/unit/security_unit_tests.php` (40/40 PASS) + `tests/auth/password-reset.spec.ts` (54/54 Playwright PASS) |
+| BUG-17 | Medium | `scripts/migrate_uploads_to_private.php` | Legacy upload migrator skipped existing destination filenames without SHA-256 verification and lacked collision allocation. | Added SHA-256 source/destination integrity verification, idempotent resume on matching SHA-256, and collision-safe random filename allocation without overwriting existing files or deleting originals. | `tests/unit/backup_restore_test.php` (27/27 PASS) |

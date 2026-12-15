@@ -194,10 +194,18 @@ try {
 if (session_status() === PHP_SESSION_NONE && PHP_SAPI !== 'cli') {
     ini_set('session.use_strict_mode', '1');
     ini_set('session.use_only_cookies', '1');
+    $cookiePath = trim((string)getAppConfig('SESSION_COOKIE_PATH', '/'));
+    if ($cookiePath === '' || $cookiePath[0] !== '/') {
+        $cookiePath = '/';
+    }
+    $secureOverride = getenv('SWSC_SESSION_COOKIE_SECURE');
+    $cookieSecure = ($secureOverride !== false && trim($secureOverride) !== '')
+        ? filter_var($secureOverride, FILTER_VALIDATE_BOOLEAN)
+        : isHttpsRequest();
     session_set_cookie_params([
         'lifetime' => 0,
-        'path'     => '/',
-        'secure'   => isHttpsRequest(),
+        'path'     => $cookiePath,
+        'secure'   => $cookieSecure,
         'httponly' => true,
         'samesite' => 'Lax',
     ]);
@@ -480,10 +488,172 @@ function recordPasswordResetRequest(mysqli $conn, string $email, string $ip): vo
 
     try {
         $conn->query('DELETE FROM password_reset_requests WHERE requested_at < DATE_SUB(NOW(), INTERVAL 24 HOUR)');
-        $conn->query('UPDATE users SET reset_token = NULL, reset_expires = NULL WHERE reset_expires IS NOT NULL AND reset_expires < NOW()');
+        $conn->query(
+            "UPDATE users
+             SET reset_token = NULL,
+                 reset_expires = NULL,
+                 reset_email_sent = 0,
+                 reset_delivery_state = 'none',
+                 reset_requested_at = NULL
+             WHERE reset_expires IS NOT NULL AND reset_expires < NOW()"
+        );
     } catch (\Throwable $e) {
         logAppError('RESET_PRUNE', $e->getMessage());
     }
+}
+
+/**
+ * Record the post-SMTP password-reset delivery outcome with strict execution and
+ * affected_rows verification. Never logs raw tokens.
+ *
+ * @return 'sent'|'sent_state_unconfirmed'|'mail_failed'
+ */
+function finalizePasswordResetDeliveryState(mysqli $conn, int $userId, string $tokenHash, bool $mailOk): string {
+    if ($mailOk) {
+        try {
+            $markSent = $conn->prepare(
+                "UPDATE users
+                 SET reset_email_sent = 1,
+                     reset_delivery_state = 'sent'
+                 WHERE user_id = ?
+                   AND reset_token = ?
+                   AND reset_delivery_state = 'pending'"
+            );
+            $markSent->bind_param('is', $userId, $tokenHash);
+            $executed = $markSent->execute();
+            $affected = (int)$markSent->affected_rows;
+            if ($executed && $affected === 1) {
+                return 'sent';
+            }
+            logAppError(
+                'RESET_DELIVERY_STATE_UNCONFIRMED',
+                'Post-SMTP delivery state update affected ' . $affected . ' row(s) for user_id=' . $userId
+            );
+            return 'sent_state_unconfirmed';
+        } catch (\Throwable $e) {
+            logAppError(
+                'RESET_DELIVERY_STATE_UPDATE_ERROR',
+                'Post-SMTP delivery state update failed for user_id=' . $userId . ': ' . $e->getMessage()
+            );
+            return 'sent_state_unconfirmed';
+        }
+    }
+
+    // Mailer failed: clear undelivered token and mark state as 'failed' so a clean retry is possible
+    try {
+        $clearUndelivered = $conn->prepare(
+            "UPDATE users
+             SET reset_token = NULL,
+                 reset_expires = NULL,
+                 reset_email_sent = 0,
+                 reset_delivery_state = 'failed'
+             WHERE user_id = ?
+               AND reset_token = ?
+               AND reset_delivery_state = 'pending'"
+        );
+        $clearUndelivered->bind_param('is', $userId, $tokenHash);
+        $executed = $clearUndelivered->execute();
+        if (!$executed || (int)$clearUndelivered->affected_rows !== 1) {
+            logAppError(
+                'RESET_FAILED_CLEANUP_MISMATCH',
+                'Failed-mail cleanup affected ' . (int)$clearUndelivered->affected_rows . ' row(s) for user_id=' . $userId
+            );
+        }
+    } catch (\Throwable $e) {
+        logAppError(
+            'RESET_FAILED_CLEANUP_ERROR',
+            'Failed-mail cleanup error for user_id=' . $userId . ': ' . $e->getMessage()
+        );
+    }
+    return 'mail_failed';
+}
+
+/**
+ * Atomically claim, deliver, and record a password-reset token without holding a DB transaction
+ * across SMTP network I/O.
+ *
+ * Guarantees:
+ * - Never overwrites an already-delivered, unexpired reset token ('sent' + reset_expires > NOW()).
+ * - Never races an in-flight delivery ('pending' within the last 2 minutes).
+ * - Checks execution AND affected_rows === 1 when recording delivery state after SMTP returns.
+ * - Never logs raw reset tokens.
+ *
+ * @return array{status: 'sent'|'already_active'|'mail_failed'|'sent_state_unconfirmed'|'claim_failed', reason: ?string}
+ */
+function issuePasswordResetWithDeliveryState(
+    mysqli $conn,
+    int $userId,
+    string $email,
+    string $fullName,
+    bool $invalidateSessions = false,
+    ?callable $mailer = null,
+    ?mysqli $postMailConn = null
+): array {
+    $rawToken = bin2hex(random_bytes(32));
+    $tokenHash = hashResetToken($rawToken);
+    $pendingLockMinutes = max(1, (int)getAppConfig('RESET_PENDING_LOCK_MINUTES', 2));
+
+    $sessionClause = $invalidateSessions ? ', session_version = session_version + 1' : '';
+    $claimSql =
+        "UPDATE users
+         SET reset_token = ?,
+             reset_expires = DATE_ADD(NOW(), INTERVAL 1 HOUR),
+             reset_email_sent = 0,
+             reset_delivery_state = 'pending',
+             reset_requested_at = NOW()$sessionClause
+         WHERE user_id = ?
+           AND is_active = 1
+           AND NOT (
+               reset_token IS NOT NULL
+               AND reset_expires > NOW()
+               AND (
+                   reset_delivery_state = 'sent'
+                   OR reset_email_sent = 1
+                   OR (
+                       reset_delivery_state = 'pending'
+                       AND reset_requested_at IS NOT NULL
+                       AND reset_requested_at >= DATE_SUB(NOW(), INTERVAL ? MINUTE)
+                   )
+               )
+           )";
+
+    try {
+        $claimStmt = $conn->prepare($claimSql);
+        $claimStmt->bind_param('sii', $tokenHash, $userId, $pendingLockMinutes);
+        $claimStmt->execute();
+        $claimed = ((int)$claimStmt->affected_rows === 1);
+    } catch (\Throwable $e) {
+        logAppError('RESET_CLAIM_ERROR', 'Reset claim failed for user_id=' . $userId . ': ' . $e->getMessage());
+        return ['status' => 'claim_failed', 'reason' => 'db_claim_error'];
+    }
+
+    if (!$claimed) {
+        // Distinguish active/in-flight token from inactive or missing user
+        try {
+            $chk = $conn->prepare(
+                "SELECT is_active, reset_token, reset_expires, reset_email_sent, reset_delivery_state
+                 FROM users
+                 WHERE user_id = ?
+                 LIMIT 1"
+            );
+            $chk->bind_param('i', $userId);
+            $chk->execute();
+            $row = $chk->get_result()->fetch_assoc();
+            if ($row && (int)$row['is_active'] === 1 && !empty($row['reset_token'])) {
+                return ['status' => 'already_active', 'reason' => (string)$row['reset_delivery_state']];
+            }
+        } catch (\Throwable $e) {
+            logAppError('RESET_CLAIM_INSPECT_ERROR', $e->getMessage());
+        }
+        return ['status' => 'claim_failed', 'reason' => 'user_inactive_or_missing'];
+    }
+
+    // Perform SMTP / mail network I/O outside any open database transaction
+    $mailFn = $mailer ?? 'notifyPasswordReset';
+    $mailOk = (bool)$mailFn($email, $fullName, $rawToken);
+
+    $finalStatus = finalizePasswordResetDeliveryState($postMailConn ?? $conn, $userId, $tokenHash, $mailOk);
+    return ['status' => $finalStatus, 'reason' => $finalStatus === 'sent' ? null : $finalStatus];
 }
 
 /**

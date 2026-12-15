@@ -18,8 +18,10 @@ CREATE TABLE IF NOT EXISTS users (
     role             ENUM('admin','student','teacher') NOT NULL DEFAULT 'student',
     reset_token      VARCHAR(64)   DEFAULT NULL,           -- SHA-256 hash of reset token
     reset_expires    DATETIME      DEFAULT NULL,
-    reset_email_sent TINYINT(1)    NOT NULL DEFAULT 0,     -- 1 once reset email delivery succeeded
-    session_version  INT UNSIGNED  NOT NULL DEFAULT 1,     -- incremented on password reset / revoke
+    reset_email_sent     TINYINT(1)    NOT NULL DEFAULT 0, -- 1 once reset email delivery succeeded
+    reset_delivery_state ENUM('none','pending','sent','failed') NOT NULL DEFAULT 'none',
+    reset_requested_at   DATETIME      DEFAULT NULL,
+    session_version      INT UNSIGNED  NOT NULL DEFAULT 1, -- incremented on password reset / revoke
     is_active        TINYINT(1)    NOT NULL DEFAULT 1,
     anonymized_at    DATETIME      DEFAULT NULL,
     created_at       TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,

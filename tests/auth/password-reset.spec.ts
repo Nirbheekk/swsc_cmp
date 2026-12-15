@@ -302,4 +302,107 @@ test.describe('Authentication - Password Reset, Rate Limiting & Session Invalida
     await ctx1.close();
     await ctx2.close();
   });
+
+  test('preserves already-delivered public reset link across repeated post-cooldown requests and simultaneous POSTs', async ({ browser }) => {
+    await clearLoginAttempts();
+    clearCapturedEmails();
+    const target = TEST_USERS.studentB;
+
+    // Reset user's token state cleanly before test
+    await executeSql(
+      "UPDATE users SET reset_token = NULL, reset_expires = NULL, reset_email_sent = 0, reset_delivery_state = 'none', reset_requested_at = NULL WHERE email = ?",
+      [target.email]
+    );
+
+    // 1. Fire two simultaneous POST requests to forgot_password.php from two browser contexts
+    const ctx1 = await browser.newContext();
+    const ctx2 = await browser.newContext();
+    const p1 = await ctx1.newPage();
+    const p2 = await ctx2.newPage();
+
+    await p1.goto('/forgot_password.php');
+    await p2.goto('/forgot_password.php');
+    const csrf1 = await p1.locator('input[name="csrf_token"]').inputValue();
+    const csrf2 = await p2.locator('input[name="csrf_token"]').inputValue();
+
+    const [r1, r2] = await Promise.all([
+      ctx1.request.post('/forgot_password.php', { form: { csrf_token: csrf1, email: target.email } }),
+      ctx2.request.post('/forgot_password.php', { form: { csrf_token: csrf2, email: target.email } }),
+    ]);
+    expect(r1.status()).toBe(200);
+    expect(r2.status()).toBe(200);
+
+    const firstMails = readCapturedEmails().filter((m) => m.to.includes(target.email) && m.subject.includes('Password Reset'));
+    expect(firstMails.length).toBe(1);
+    const rawToken = firstMails[0].html.match(/reset_password\.php\?token=([a-f0-9]{64})/i)![1];
+    const expectedHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+
+    const dbRow1 = await queryRows('SELECT reset_token, reset_email_sent, reset_delivery_state FROM users WHERE email = ?', [target.email]);
+    expect(dbRow1[0].reset_token).toBe(expectedHash);
+    expect(Number(dbRow1[0].reset_email_sent)).toBe(1);
+    expect(dbRow1[0].reset_delivery_state).toBe('sent');
+
+    // 2. Clear rate-limit cooldown table to simulate a repeat request >60s later while token is STILL unexpired & delivered
+    await clearLoginAttempts();
+    await p1.goto('/forgot_password.php');
+    await p1.fill('input[name="email"]', target.email);
+    await p1.click('[data-testid="forgot-submit"]');
+    await expect(p1.locator('[data-testid="forgot-success"]')).toBeVisible();
+
+    // Must NOT overwrite valid delivered token or send a second email
+    const mailsAfterRepeat = readCapturedEmails().filter((m) => m.to.includes(target.email) && m.subject.includes('Password Reset'));
+    expect(mailsAfterRepeat.length).toBe(1);
+    const dbRow2 = await queryRows('SELECT reset_token, reset_delivery_state FROM users WHERE email = ?', [target.email]);
+    expect(dbRow2[0].reset_token).toBe(expectedHash);
+    expect(dbRow2[0].reset_delivery_state).toBe('sent');
+
+    // Original delivered token still works cleanly and resets state to 'none'
+    await p1.goto(`/reset_password.php?token=${rawToken}`);
+    await p1.fill('input[name="password"]', target.password);
+    await p1.fill('input[name="password_confirm"]', target.password);
+    await p1.click('[data-testid="reset-submit"]');
+    await expect(p1.locator('[data-testid="reset-success"]')).toBeVisible();
+
+    const dbRowAfterConsume = await queryRows('SELECT reset_token, reset_delivery_state FROM users WHERE email = ?', [target.email]);
+    expect(dbRowAfterConsume[0].reset_token).toBeNull();
+    expect(dbRowAfterConsume[0].reset_delivery_state).toBe('none');
+
+    // 3. Simultaneous admin reset POSTs for the same user -> only 1 email sent, session_version incremented once
+    clearCapturedEmails();
+    const targetRow = await queryRows('SELECT user_id, session_version FROM users WHERE email = ?', [target.email]);
+    const targetUid = Number(targetRow[0].user_id);
+    const svBefore = Number(targetRow[0].session_version);
+
+    const ctxA1 = await browser.newContext();
+    const ctxA2 = await browser.newContext();
+    const pa1 = await ctxA1.newPage();
+    const pa2 = await ctxA2.newPage();
+    await loginAs(pa1, TEST_USERS.admin.email, TEST_USERS.admin.password);
+    await loginAs(pa2, TEST_USERS.admin.email, TEST_USERS.admin.password);
+    await pa1.goto('/admin/users.php');
+    await pa2.goto('/admin/users.php');
+    const aCsrf1 = await pa1.locator('input[name="csrf_token"]').first().inputValue();
+    const aCsrf2 = await pa2.locator('input[name="csrf_token"]').first().inputValue();
+
+    await Promise.all([
+      ctxA1.request.post('/admin/users.php', { form: { csrf_token: aCsrf1, action: 'admin_reset_password', target_user_id: String(targetUid) } }),
+      ctxA2.request.post('/admin/users.php', { form: { csrf_token: aCsrf2, action: 'admin_reset_password', target_user_id: String(targetUid) } }),
+    ]);
+
+    const adminMails = readCapturedEmails().filter((m) => m.to.includes(target.email) && m.subject.includes('Password Reset'));
+    expect(adminMails.length).toBe(1);
+    const svAfter = Number((await queryRows('SELECT session_version FROM users WHERE user_id = ?', [targetUid]))[0].session_version);
+    expect(svAfter).toBe(svBefore + 1);
+
+    // Clean up pending token
+    await executeSql(
+      "UPDATE users SET reset_token = NULL, reset_expires = NULL, reset_email_sent = 0, reset_delivery_state = 'none', reset_requested_at = NULL WHERE user_id = ?",
+      [targetUid]
+    );
+
+    await ctx1.close();
+    await ctx2.close();
+    await ctxA1.close();
+    await ctxA2.close();
+  });
 });

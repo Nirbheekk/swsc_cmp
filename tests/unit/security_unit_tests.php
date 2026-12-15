@@ -251,5 +251,136 @@ $dInv2 = $conn->prepare('DELETE FROM users WHERE email = ?');
 $dInv2->bind_param('s', $invRaceEmail);
 $dInv2->execute();
 
+// 11. Password-reset delivery state machine:
+//     - repeated requests preserve delivered unexpired token
+//     - SMTP failure clears token & marks 'failed', retry succeeds
+//     - expired 'sent' token is cleanly replaced
+//     - post-SMTP DB failure returns 'sent_state_unconfirmed' (never false 'sent')
+//     - parallel public & admin reset requests race cleanly with exactly 1 claim & 1 email
+$smEmail = 'unit.reset.sm.' . bin2hex(random_bytes(4)) . '@test.swsc.local';
+$smPw = hashPassword('StatePass1');
+$insSm = $conn->prepare("INSERT INTO users (full_name, email, password, phone, role, session_version, is_active) VALUES ('State Machine User', ?, ?, '9841007777', 'student', 1, 1)");
+$insSm->bind_param('ss', $smEmail, $smPw);
+$insSm->execute();
+$smUid = (int)$insSm->insert_id;
+
+// 11a. SMTP failure -> mail_failed, token cleared, state='failed', then retry succeeds -> 'sent'
+$failCalls = 0;
+$failOut = issuePasswordResetWithDeliveryState($conn, $smUid, $smEmail, 'State Machine User', true, function () use (&$failCalls): bool {
+    $failCalls++;
+    return false;
+});
+assertTrue($failOut['status'] === 'mail_failed' && $failCalls === 1, 'SMTP failure returns mail_failed after 1 mailer call');
+$rowFail = $conn->query("SELECT reset_token, reset_email_sent, reset_delivery_state, session_version FROM users WHERE user_id = $smUid")->fetch_assoc();
+assertTrue($rowFail['reset_token'] === null && (int)$rowFail['reset_email_sent'] === 0 && $rowFail['reset_delivery_state'] === 'failed' && (int)$rowFail['session_version'] === 2, 'SMTP failure clears undelivered token, sets reset_delivery_state=failed, and keeps session_version incremented');
+
+$okCalls = 0;
+$capturedRaw1 = '';
+$okOut = issuePasswordResetWithDeliveryState($conn, $smUid, $smEmail, 'State Machine User', false, function (string $e, string $n, string $tok) use (&$okCalls, &$capturedRaw1): bool {
+    $okCalls++;
+    $capturedRaw1 = $tok;
+    return true;
+});
+assertTrue($okOut['status'] === 'sent' && $okCalls === 1, 'Retry after SMTP failure succeeds and returns sent');
+$rowSent = $conn->query("SELECT reset_token, reset_email_sent, reset_delivery_state FROM users WHERE user_id = $smUid")->fetch_assoc();
+assertTrue($rowSent['reset_token'] === hashResetToken($capturedRaw1) && (int)$rowSent['reset_email_sent'] === 1 && $rowSent['reset_delivery_state'] === 'sent', 'Successful delivery stores SHA-256 hash, reset_email_sent=1, reset_delivery_state=sent');
+
+// 11b. Repeated request while valid delivered token exists must NOT overwrite token or invoke mailer
+$repeatCalls = 0;
+$repOut = issuePasswordResetWithDeliveryState($conn, $smUid, $smEmail, 'State Machine User', false, function () use (&$repeatCalls): bool {
+    $repeatCalls++;
+    return true;
+});
+assertTrue($repOut['status'] === 'already_active' && $repeatCalls === 0, 'Repeated request while unexpired delivered token exists returns already_active with 0 mailer calls');
+$rowAfterRep = $conn->query("SELECT reset_token FROM users WHERE user_id = $smUid")->fetch_assoc();
+assertTrue($rowAfterRep['reset_token'] === hashResetToken($capturedRaw1), 'Original delivered reset_token remains unchanged after repeated request');
+
+// 11c. Expired 'sent' token is cleanly replaced
+$conn->query("UPDATE users SET reset_expires = DATE_SUB(NOW(), INTERVAL 5 MINUTE) WHERE user_id = $smUid");
+$capturedRaw2 = '';
+$expOut = issuePasswordResetWithDeliveryState($conn, $smUid, $smEmail, 'State Machine User', false, function (string $e, string $n, string $tok) use (&$capturedRaw2): bool {
+    $capturedRaw2 = $tok;
+    return true;
+});
+assertTrue($expOut['status'] === 'sent' && $capturedRaw2 !== '' && $capturedRaw2 !== $capturedRaw1, 'Expired delivered token is cleanly replaced with a fresh token');
+
+// 11d. Email delivery success followed by DB state update failure -> sent_state_unconfirmed (never false 'sent')
+$conn->query("UPDATE users SET reset_token = NULL, reset_expires = NULL, reset_email_sent = 0, reset_delivery_state = 'none', reset_requested_at = NULL WHERE user_id = $smUid");
+$closedPostConn = new mysqli(DB_HOST, DB_USER, DB_PASS, DB_NAME);
+$closedPostConn->close();
+$unconfOut = issuePasswordResetWithDeliveryState($conn, $smUid, $smEmail, 'State Machine User', false, fn(): bool => true, $closedPostConn);
+assertTrue($unconfOut['status'] === 'sent_state_unconfirmed', 'Post-SMTP DB failure returns sent_state_unconfirmed instead of false sent');
+$rowUnconf = $conn->query("SELECT reset_token, reset_delivery_state FROM users WHERE user_id = $smUid")->fetch_assoc();
+assertTrue($rowUnconf['reset_token'] !== null && $rowUnconf['reset_delivery_state'] === 'pending', 'Post-SMTP DB failure preserves delivered reset_token without claiming state=sent');
+
+// 11e. finalizePasswordResetDeliveryState with mismatched token (affected_rows === 0) returns sent_state_unconfirmed
+$mismatchOutcome = finalizePasswordResetDeliveryState($conn, $smUid, str_repeat('0', 64), true);
+assertTrue($mismatchOutcome === 'sent_state_unconfirmed', 'Post-SMTP finalize with 0 affected rows returns sent_state_unconfirmed');
+
+// 11f. Parallel two-OS-process public reset request race -> exactly 1 'sent' and 1 'already_active'
+$conn->query("UPDATE users SET reset_token = NULL, reset_expires = NULL, reset_email_sent = 0, reset_delivery_state = 'none', reset_requested_at = NULL WHERE user_id = $smUid");
+$pubRaceScript = sprintf(
+    'putenv("SWSC_DB_NAME=%s"); putenv("SWSC_MAIL_MODE=log"); require %s; ' .
+    '$res = issuePasswordResetWithDeliveryState($conn, %d, %s, "State Machine User", false, function (): bool { usleep(150000); return true; }); ' .
+    'echo "STATUS=" . $res["status"];',
+    DB_NAME,
+    var_export(realpath(__DIR__ . '/../../includes/db.php'), true),
+    $smUid,
+    var_export($smEmail, true)
+);
+$pProcs = [];
+$pPipes = [];
+for ($w = 0; $w < 2; $w++) {
+    $descriptors = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+    $pProcs[$w] = proc_open([$phpExe, '-r', $pubRaceScript], $descriptors, $pPipes[$w]);
+    fclose($pPipes[$w][0]);
+}
+$pubStatuses = [];
+for ($w = 0; $w < 2; $w++) {
+    $out = stream_get_contents($pPipes[$w][1]);
+    fclose($pPipes[$w][1]);
+    fclose($pPipes[$w][2]);
+    proc_close($pProcs[$w]);
+    if (preg_match('/STATUS=([a-z_]+)/', (string)$out, $m)) {
+        $pubStatuses[] = $m[1];
+    }
+}
+sort($pubStatuses);
+assertTrue($pubStatuses === ['already_active', 'sent'], 'Two parallel public reset processes yield exactly [already_active, sent]');
+
+// 11g. Parallel two-OS-process admin reset request race -> exactly 1 'sent', 1 'already_active', session_version +1 once
+$conn->query("UPDATE users SET reset_token = NULL, reset_expires = NULL, reset_email_sent = 0, reset_delivery_state = 'none', reset_requested_at = NULL, session_version = 10 WHERE user_id = $smUid");
+$admRaceScript = sprintf(
+    'putenv("SWSC_DB_NAME=%s"); putenv("SWSC_MAIL_MODE=log"); require %s; ' .
+    '$res = issuePasswordResetWithDeliveryState($conn, %d, %s, "State Machine User", true, function (): bool { usleep(150000); return true; }); ' .
+    'echo "STATUS=" . $res["status"];',
+    DB_NAME,
+    var_export(realpath(__DIR__ . '/../../includes/db.php'), true),
+    $smUid,
+    var_export($smEmail, true)
+);
+$aProcs = [];
+$aPipes = [];
+for ($w = 0; $w < 2; $w++) {
+    $descriptors = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+    $aProcs[$w] = proc_open([$phpExe, '-r', $admRaceScript], $descriptors, $aPipes[$w]);
+    fclose($aPipes[$w][0]);
+}
+$admStatuses = [];
+for ($w = 0; $w < 2; $w++) {
+    $out = stream_get_contents($aPipes[$w][1]);
+    fclose($aPipes[$w][1]);
+    fclose($aPipes[$w][2]);
+    proc_close($aProcs[$w]);
+    if (preg_match('/STATUS=([a-z_]+)/', (string)$out, $m)) {
+        $admStatuses[] = $m[1];
+    }
+}
+sort($admStatuses);
+$svAfterAdmRace = (int)$conn->query("SELECT session_version FROM users WHERE user_id = $smUid")->fetch_assoc()['session_version'];
+assertTrue($admStatuses === ['already_active', 'sent'] && $svAfterAdmRace === 11, 'Two parallel admin reset processes yield [already_active, sent] and increment session_version once (10 -> 11)');
+
+$conn->query("DELETE FROM users WHERE user_id = $smUid");
+
 echo "\nUnit test summary: PASSED=$passed FAILED=$failed\n";
 exit($failed > 0 ? 1 : 0);

@@ -11,7 +11,7 @@ The SWSC Complaint Management Portal is a server-rendered PHP 8 + MySQL/MariaDB 
 | Layer | File | Access Level | Responsibility |
 |---|---|---|---|
 | Public | `index.php` | Public / Auth-aware | Landing page, feature overview, auth-aware navigation |
-| Public | `track.php` | Public | Public complaint tracking by Tracking ID or Tracking Token (privacy-filtered) |
+| Public | `track.php` | Public | Public complaint tracking strictly by POST + CSRF + 128-bit `tracking_token` (privacy-filtered, IP-throttled) |
 | Auth | `login.php` | Public | Email/password login, rate limiting, MD5-to-bcrypt auto-migration |
 | Auth | `register.php` | Public | Student-only self-registration (explicitly rejects teacher/admin roles) |
 | Auth | `accept_invite.php` | Public (Token-gated) | Single-use, 24-hour teacher account activation via admin-issued invite token |
@@ -34,6 +34,7 @@ The SWSC Complaint Management Portal is a server-rendered PHP 8 + MySQL/MariaDB 
 | Admin | `admin/view_complaint.php` | Admin | Full complaint review, transactional status updates, remarks, and history |
 | Admin | `admin/export.php` | Admin (POST) | CSRF-protected, formula-sanitized CSV report export |
 | Admin | `admin/mail_test.php` | Admin | Masked SMTP configuration inspection, live test send, and error log viewer |
+| CLI Ops | `scripts/preflight.php`, `scripts/migrate_uploads_to_private.php` | CLI Only (HTTP 403) | Read-only production preflight & opt-in staging SMTP tester; SHA-256 verified non-destructive upload migrator |
 | Assets | `js/app.js`, `css/style.css` | Public | External CSP-compliant delete/action confirmations, copy-to-clipboard, and responsive styling |
 
 ---
@@ -71,25 +72,27 @@ The SWSC Complaint Management Portal is a server-rendered PHP 8 + MySQL/MariaDB 
 - Deletes DB row first (`DELETE ... WHERE complaint_id = ? AND user_id = ? AND status = 'Pending'`), then safely removes the image inside `uploads/` via `deleteStoredUpload()`.
 
 ### 3.7 Complaint Tracking Workflow
-- `track.php` accepts POST (CSRF-checked) or shareable GET (`?tracking_id=` / `?token=`).
-- Queries only public-safe columns (`tracking_id`, `title`, `priority`, `status`, `is_anonymous`, `resolution_remarks`, timestamps, `category_name`). Never exposes submitter identity, contact info, private description, or uploaded attachments to unauthenticated users.
+- `track.php` accepts only POST + valid CSRF token + 32-character 128-bit `tracking_token` (short `CMP-XXXXXXXX` Reference IDs cannot look up complaints publicly; GET `?token=` does not execute lookups).
+- Enforces fail-closed IP rate limiting (`tracking_rate_limits`), emits `Cache-Control: no-store` and `Referrer-Policy: no-referrer`, and queries only public-safe columns (`tracking_id`, `title`, `priority`, `status`, `is_anonymous`, `public_resolution_message`, timestamps, `category_name`). Never exposes internal `resolution_remarks`, submitter identity, contact info, private description, or uploaded attachments.
 
 ### 3.8 Admin Complaint Management Workflow
 - `admin/complaints.php` filters by status, priority, role, date range, and search term via `buildComplaintFilters()` with pagination.
-- `admin/view_complaint.php` runs a DB transaction that updates `status`, `resolution_remarks`, sets `resolved_at = NOW()` when `Resolved` or `resolved_at = NULL` when reopened/non-resolved, appends an audit record to `complaint_status_history`, and sends a status-change email for non-anonymous complaints.
+- `admin/view_complaint.php` runs a DB transaction that updates `status`, internal `resolution_remarks`, optional `public_resolution_message`, sets `resolved_at = NOW()` when `Resolved` or `resolved_at = NULL` when reopened/non-resolved, appends an audit record to `complaint_status_history` (preserving internal vs public messages separately), and sends a status-change email containing only the optional public message for non-anonymous complaints.
 
 ### 3.9 Email Notification Workflow
 - `sendEmail()` supports `SWSC_MAIL_MODE=smtp` (PHPMailer 6.9 over TLS/SSL with 10s timeout), `log` (JSONL capture for automated tests), and `fail` (simulated failure).
-- Covers all 7 events: welcome, complaint received, admin new-complaint alert, complaint updated, status change, password reset, and admin test email.
+- Covers all 8 events: welcome, complaint received (with private tracking token), admin new-complaint alert, complaint updated, status change (public message only), password reset, teacher invitation, and admin/preflight test email.
 - Logs failures to `logs/mail_errors.log` after stripping secrets.
 
 ### 3.10 Password Reset Workflow
-- `forgot_password.php` generates a 64-hex-char random token, stores `hash('sha256', $rawToken)` with `DATE_ADD(NOW(), INTERVAL 1 HOUR)`, emails the raw token link, and always returns a generic response to prevent account enumeration.
-- `reset_password.php` verifies the hashed token and expiry against MySQL `NOW()`, enforces password strength, updates bcrypt hash, clears `reset_token`/`reset_expires`, and resets failed login throttles.
+- Both `forgot_password.php` and `admin/users.php` delegate to `issuePasswordResetWithDeliveryState()` (`includes/db.php`), backed by `users.reset_delivery_state` (`none`/`pending`/`sent`/`failed`) and `users.reset_requested_at`.
+- A short single-statement conditional `UPDATE` atomically claims delivery (`'pending'`) without holding a DB transaction open during SMTP network I/O, refusing to overwrite an unexpired `'sent'` token or an active in-flight `'pending'` claim.
+- Post-SMTP state recording (`finalizePasswordResetDeliveryState()`) checks both `execute()` and `affected_rows === 1`, returning `'sent'`, `'mail_failed'` (token cleared, retryable), or `'sent_state_unconfirmed'` (honest warning logged without claiming state recorded).
+- `reset_password.php` performs an atomic transactional conditional `UPDATE ... WHERE user_id = ? AND reset_token = ? AND reset_expires > NOW() AND is_active = 1` checking `affected_rows === 1`, clearing token/delivery state and incrementing `session_version` in one statement to invalidate all active sessions immediately.
 
 ### 3.11 File Upload & Retrieval Workflow
-- `handleImageUpload()` distinguishes `UPLOAD_ERR_NO_FILE` from actual upload errors, blocks oversized (>2 MB) files, double-extension executable names, MIME spoofing (`finfo`), and non-images (`getimagesize()`), saves under `uploads/` with randomized names, and returns canonical `uploads/<name>`.
-- `uploadAssetUrl()` normalizes legacy `../uploads/` paths and resolves relative URLs consistently for both root and subdirectory pages.
+- `handleImageUpload()` distinguishes `UPLOAD_ERR_NO_FILE` from actual upload errors, blocks oversized (>2 MB) files, double-extension executable names, MIME spoofing (`finfo`), and non-images (`getimagesize()`), saves into `SWSC_UPLOAD_STORAGE_DIR` strictly outside the public web root (`0640` permissions), and returns canonical `private/<random>.<ext>`.
+- Direct HTTP access to legacy `uploads/` is blocked (`uploads/.htaccess` → `Require all denied`). All attachments are served exclusively via `attachment.php?id=<complaint_id>` after authentication, owner/admin authorization, on-disk MIME/`getimagesize()` revalidation, `X-Content-Type-Options: nosniff`, and `Cache-Control: private, no-store`.
 
 ### 3.12 CSV Export Workflow
 - `admin/export.php` enforces `checkRole('admin')` + `csrfCheck()`, applies `buildComplaintFilters($_POST)` to match `admin/complaints.php` 1:1, streams UTF-8 BOM CSV with `sanitizeCsvCell()` formula neutralization, and masks anonymous submitter identities.
@@ -105,16 +108,21 @@ includes/db.php  <── loaded by EVERY PHP page
   ├── Exports:
   │     ├── Config & Logging: getAppConfig, logAppError, sanitizeSecretFromLog, sendSecurityHeaders
   │     ├── Auth & Session:   hashPassword, verifyPassword, validatePasswordStrength, hashResetToken,
-  │     │                     destroyUserSession, isLoginRateLimited, recordFailedLogin, clearFailedLogins
+  │     │                     destroyUserSession, isLoginRateLimited, recordFailedLogin, clearFailedLogins,
+  │     │                     checkPasswordResetRateLimit, recordPasswordResetRequest,
+  │     │                     issuePasswordResetWithDeliveryState, finalizePasswordResetDeliveryState,
+  │     │                     isTrackingRateLimited, recordTrackingAttempt
   │     ├── Routing & Roles:  isValidRole, dashboardPathForRole, safeRedirect, redirectByRole, checkRole
-  │     ├── Security & Output:e, csrfToken, csrfField, csrfCheck, sanitizeCsvCell
+  │     ├── Security & Output:e, csrfToken, csrfField, csrfCheck, sanitizeCsvCell, sendNoStoreHeaders
   │     ├── Complaints:       generateTrackingId, generateTrackingToken, validateCategoryExists,
   │     │                     createComplaintRecord, buildComplaintFilters, getStatusBadge, getPriorityBadge
-  │     ├── Uploads:          handleImageUpload, saveUploadedImage, normalizeUploadPath,
-  │     │                     uploadAssetUrl, deleteStoredUpload
+  │     ├── Uploads:          getPrivateUploadDir, normalizeAttachmentFilename, handleImageUpload,
+  │     │                     saveUploadedImage, normalizeUploadPath, resolveStoredAttachmentPath,
+  │     │                     attachmentEndpointUrl, deleteStoredUpload
   │     └── Email:            emailTemplate, sendEmail, logMailFailure, lastMailErrors,
   │                           sendWelcomeEmail, notifyUserNewComplaint, notifyUserComplaintUpdated,
-  │                           notifyAdminNewComplaint, notifyUserStatusChange, notifyPasswordReset
+  │                           notifyAdminNewComplaint, notifyUserStatusChange, notifyPasswordReset,
+  │                           notifyTeacherInvitation
 
 includes/header.php  <── used by student/*, teacher/*, admin/*, complaint_detail.php, edit_complaint.php
   └── depends on: includes/db.php (e, isValidRole, dashboardPathForRole, csrfField)

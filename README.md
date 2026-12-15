@@ -18,7 +18,7 @@ A web-based complaint management portal for **Southwestern State College, Kathma
 ## 2. Requirements
 
 - XAMPP (Apache 2.4+, PHP 8.0+, MariaDB 10.4+ / MySQL 8+)
-- PHP extensions: `mysqli`, `fileinfo`, `gd` (for `getimagesize`), `openssl`
+- PHP extensions: `mysqli`, `fileinfo`, `openssl`, `mbstring`, `json`, `session` (plus built-in `getimagesize()`)
 - Node.js 18+ and npm (for Playwright automated tests)
 - An SMTP account (e.g., Gmail with 2-Step Verification and an App Password) for production email delivery
 
@@ -59,6 +59,22 @@ Get-Content migrations\002_enforce_tracking_token_not_null.sql -Raw | & "C:\xamp
 Get-Content migrations\003_security_remediation.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db
 Get-Content migrations\004_fix_complaints_user_fk.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db
 Get-Content migrations\005_public_resolution_message.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db
+Get-Content migrations\006_reset_delivery_state.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db
+```
+
+### Production Preflight & Staging SMTP Checker
+
+Run the read-only CLI preflight script before deploying to staging or production (never prints secrets or modifies data; blocked over HTTP via `scripts/.htaccess` and `PHP_SAPI !== 'cli'`):
+
+```powershell
+# Standard check
+& "C:\xampp\php\php.exe" scripts\preflight.php
+
+# Strict production readiness check
+& "C:\xampp\php\php.exe" scripts\preflight.php --strict-production
+
+# Explicit opt-in staging SMTP delivery check (approved test mailbox only)
+& "C:\xampp\php\php.exe" scripts\preflight.php --send-test-email=approved-test@example.com
 ```
 
 ### Building Clean Release Archives (Dev/Audit vs. Production)
@@ -97,6 +113,8 @@ All database, mail, timezone, and session settings can be configured via environ
 | `SWSC_DB_NAME` | `swsc_cmp_db` | Database name |
 | `SWSC_TIMEZONE` | `Asia/Kathmandu` | PHP timezone |
 | `SWSC_SESSION_TIMEOUT` | `1800` | Idle session timeout in seconds |
+| `SWSC_SESSION_COOKIE_PATH` | `/` | Session cookie path (set e.g. `/swsc_cmp/` for subdirectory deployments) |
+| `SWSC_SESSION_COOKIE_SECURE` | *(auto HTTPS)* | Force `Secure` session cookie flag (`true` behind TLS/reverse proxy) |
 | `SWSC_BASE_URL` | `http://localhost/swsc_cmp` | Public base URL used in email links |
 | `SWSC_MAIL_MODE` | `smtp` | `smtp` (production), `log` (test capture), `fail` (simulate failure) |
 | `SWSC_MAIL_HOST` | `smtp.gmail.com` | SMTP server host |
@@ -111,6 +129,7 @@ All database, mail, timezone, and session settings can be configured via environ
 | `SWSC_RESET_COOLDOWN_SECONDS` | `60` | Minimum cooldown between reset emails per account |
 | `SWSC_RESET_MAX_PER_ACCOUNT` | `5` | Maximum password reset requests per account per hour |
 | `SWSC_RESET_MAX_PER_IP` | `15` | Maximum password reset requests per IP per hour |
+| `SWSC_RESET_PENDING_LOCK_MINUTES` | `2` | In-flight pending claim window preventing concurrent reset overwrites |
 | `SWSC_TRACK_MAX_INVALID` | `10` | Maximum invalid public tracking lookups per IP per 15 min |
 | `SWSC_TRACK_MAX_TOTAL` | `30` | Maximum total public tracking lookups per IP per 15 min |
 | `SWSC_UPLOAD_STORAGE_DIR` | `<parent-of-webroot>/swsc_cmp_storage/uploads` | Private attachment storage directory strictly **outside** the public web root |
@@ -171,10 +190,11 @@ Run syntax validation across all application PHP files:
 Get-ChildItem -Recurse -Filter "*.php" | Where-Object { $_.FullName -notmatch '\\mailer\\|\\node_modules\\' } | ForEach-Object { & "C:\xampp\php\php.exe" -l $_.FullName }
 ```
 
-Run the PHP security unit test suite against the isolated test database:
+Run the PHP security unit test suite and disposable backup/restore + upload-migrator drill against isolated databases:
 
 ```powershell
 & "C:\xampp\php\php.exe" tests\unit\security_unit_tests.php
+& "C:\xampp\php\php.exe" tests\unit\backup_restore_test.php
 ```
 
 ---

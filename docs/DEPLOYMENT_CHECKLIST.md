@@ -1,22 +1,29 @@
 # Deployment Checklist — SWSC Complaint Management Portal
 
-This guide separates **Local Development**, **Staging**, and **Production** setup requirements, including both Apache and Nginx server protections.
+This guide covers **Local Development**, **Staging**, **Production Server Configuration (Root and Subdirectory)**, **Preflight Verification**, **Backup & Restoration**, and the **Human Handover Go-Live Checklist**.
 
 ---
 
 ## 1. Manual Configuration Required Before Any Non-Local Deployment
 
-The production ZIP (`dist/swsc_cmp-production-<sha>.zip`) deliberately omits secrets and runtime data. Configure these manually on the target host:
+The production ZIP (`dist/swsc_cmp-production-FINAL.zip`) deliberately omits secrets and runtime data. Configure these manually on the target host:
 
 1. **Environment variables** (preferred — set in Apache VirtualHost `SetEnv`, Nginx `fastcgi_param`, systemd unit, or container env):
    - Database: `SWSC_DB_HOST`, `SWSC_DB_USER`, `SWSC_DB_PASS`, `SWSC_DB_NAME`
    - Mail: `SWSC_MAIL_HOST`, `SWSC_MAIL_PORT`, `SWSC_MAIL_USERNAME`, `SWSC_MAIL_PASSWORD`, `SWSC_MAIL_ENCRYPTION` (`tls`/`ssl`), `SWSC_MAIL_FROM`, `SWSC_MAIL_FROM_NAME`, `SWSC_MAIL_MODE=smtp`, `SWSC_ADMIN_EMAILS`, `SWSC_BASE_URL`
    - Private attachment storage (MUST be outside public web root): `SWSC_UPLOAD_STORAGE_DIR` (e.g. `/var/lib/swsc_cmp/uploads` or `C:\swsc_cmp_storage\uploads`)
-   - Timezone & session: `SWSC_TIMEZONE=Asia/Kathmandu`, `SWSC_SESSION_TIMEOUT=1800`
-2. **Writable directories**:
-   - `SWSC_UPLOAD_STORAGE_DIR` (outside web root): owner writable (`0750`), files (`0640`), no execute bit.
-   - `logs/`: writable by PHP/web user (`0750`), blocked from HTTP access.
-3. **Default admin password**: change `admin@swsc.edu.np` (`admin123`) immediately after first login.
+   - Timezone & session: `SWSC_TIMEZONE=Asia/Kathmandu`, `SWSC_SESSION_TIMEOUT=1800`, `SWSC_SESSION_COOKIE_SECURE=true`, `SWSC_SESSION_COOKIE_PATH=/` (or `/swsc_cmp/` for subdirectory deployments)
+2. **Writable runtime directories** (keep application PHP/CSS/JS read-only to the web server user where practical):
+   - `SWSC_UPLOAD_STORAGE_DIR` (outside web root): owner/group writable (`0750`), uploaded files (`0640`), no execute bit.
+   - `logs/`: writable by PHP/web server (`0750`), blocked from direct HTTP access.
+3. **Default admin password**: change `admin@swsc.edu.np` (`admin123`) immediately before exposing the server.
+4. **Least-privilege DB user**:
+   ```sql
+   CREATE USER 'swsc_app'@'localhost' IDENTIFIED BY '<strong-unique-password>';
+   GRANT SELECT, INSERT, UPDATE, DELETE ON swsc_cmp_db.* TO 'swsc_app'@'localhost';
+   FLUSH PRIVILEGES;
+   ```
+   (Use a separate administrative DB user only while applying SQL migrations.)
 
 ---
 
@@ -24,45 +31,75 @@ The production ZIP (`dist/swsc_cmp-production-<sha>.zip`) deliberately omits sec
 
 1. Place repository under `C:\xampp\htdocs\swsc_cmp` and start Apache + MariaDB.
 2. Confirm `AllowOverride All` on `C:/xampp/htdocs` in `httpd.conf`.
-3. Import `database.sql` for a fresh DB, or back up `swsc_cmp_db` and apply migrations `001` through `005` in order.
+3. Import `database.sql` for a fresh DB, or back up `swsc_cmp_db` and apply migrations `001` through `006` in order.
 4. For existing uploads under `uploads/`, run `php scripts/migrate_uploads_to_private.php --dry-run` then `php scripts/migrate_uploads_to_private.php`.
 5. Run verification:
    - `php -l` across all `.php` files
    - `& "C:\xampp\php\php.exe" tests\unit\security_unit_tests.php`
+   - `& "C:\xampp\php\php.exe" tests\unit\backup_restore_test.php`
+   - `& "C:\xampp\php\php.exe" scripts\preflight.php`
    - `npm.cmd test`
 
 ---
 
-## 3. Staging Deployment
+## 3. Staging Deployment & Preflight Check
 
-1. **Rotate Credentials First**: Revoke the previously exposed Gmail App Password in Google Account Security and issue fresh staging SMTP credentials.
-2. **Deploy Production Archive**: Build via `powershell -ExecutionPolicy Bypass -File scripts\build_production_zip.ps1` and extract to the staging web root.
-3. **Database**: Back up existing staging DB, apply migrations `001`→`005` in order, and verify row counts match.
-4. **Private Storage**: Create `SWSC_UPLOAD_STORAGE_DIR` outside the web root with `0750` permissions; run `scripts/migrate_uploads_to_private.php` if migrating legacy uploads.
-5. **End-to-End Staging Checks**:
-   - Verify HTTPS + HSTS + `Secure` cookies + strict CSP without `'unsafe-inline'`.
-   - Confirm HTTP 403/404 on `/includes/db.php`, `/includes/mail_config.example.php`, `/logs/`, `/migrations/`, `/uploads/`, `/.git/`, `/database.sql`.
-   - Execute **Admin → Email Settings → Send Test Email** against an approved staging mailbox and confirm live SMTP delivery.
+1. **Rotate Credentials First**: Revoke the previously exposed local Gmail App Password in Google Account Security and issue fresh staging SMTP credentials.
+2. **Deploy Production Archive**: Build via `powershell -ExecutionPolicy Bypass -File scripts\build_production_zip.ps1 -OutputPath dist\swsc_cmp-production-FINAL.zip`, verify its SHA-256 checksum, and extract to the staging web root.
+3. **Database**: Back up existing staging DB, apply migrations `001`→`006` in order, and verify row counts match.
+4. **Private Storage**: Create `SWSC_UPLOAD_STORAGE_DIR` outside the web root (`0750`); run `scripts/migrate_uploads_to_private.php` if migrating legacy uploads (verifies SHA-256 checksums and resolves destination collisions safely without deleting originals).
+5. **Run CLI Production Preflight**:
+   ```bash
+   php scripts/preflight.php --strict-production
+   # Explicit opt-in live staging SMTP verification (approved test inbox only):
+   php scripts/preflight.php --send-test-email=approved-staging-inbox@example.com
+   ```
+   Confirm `scripts/preflight.php` returns HTTP 403 over the web server.
+6. **End-to-End Staging Checks**:
+   - Verify HTTPS + HSTS + `Secure`/`HttpOnly`/`SameSite=Lax` cookies + strict CSP without `'unsafe-inline'`.
+   - Confirm HTTP 403/404 on `/includes/db.php`, `/includes/mail_config.example.php`, `/logs/`, `/migrations/`, `/uploads/`, `/scripts/preflight.php`, `/.git/`, `/database.sql`.
    - Verify `attachment.php?id=<id>` allows owner + admin and denies unauthenticated / unrelated users.
-   - Verify internal `resolution_remarks` never appear on `track.php` or `complaint_detail.php`, while explicit `public_resolution_message` displays cleanly.
+   - Verify internal `resolution_remarks` never appear on `track.php`, `complaint_detail.php`, or emails, while explicit `public_resolution_message` displays cleanly.
 
 ---
 
-## 4. Production Server Hardening (Apache & Nginx)
+## 4. Production Server Hardening (Apache & Nginx — Root and Subdirectory)
 
-### Apache
-- Ensure `AllowOverride All` enforces `.htaccess` in root, `includes/`, `logs/`, `migrations/`, `mailer/`, and `uploads/` (`Require all denied`), or port those rules into your VirtualHost block.
+### PHP (`php.ini`) Required Settings
+- `display_errors = Off`
+- `display_startup_errors = Off`
+- `log_errors = On`
+- `error_reporting = E_ALL & ~E_DEPRECATED & ~E_STRICT`
+- `expose_php = Off`
+- `session.use_strict_mode = 1`
+- `session.use_only_cookies = 1`
+- `session.cookie_httponly = 1`
+- `session.cookie_secure = 1` (HTTPS production)
+- `session.cookie_samesite = Lax`
+- `upload_max_filesize = 4M`
+- `post_max_size = 8M`
+- `memory_limit = 128M`
+- `max_execution_time = 30`
+- `date.timezone = Asia/Kathmandu`
+- Extensions: `mysqli`, `fileinfo`, `openssl`, `mbstring`, `json`, `session`
+
+### Apache (Root `/` or Subdirectory `/portal`)
+- Ensure `AllowOverride All` enforces `.htaccess` in root, `includes/`, `logs/`, `migrations/`, `mailer/`, `uploads/`, and `scripts/` (`Require all denied`). Because each protected directory ships its own `.htaccess`, subdirectory deployments (e.g., `/portal` or `/swsc_cmp`) stay protected regardless of mount path.
+- Set `SWSC_BASE_URL=https://complaints.swsc.edu.np` (or `https://swsc.edu.np/portal`) and `SWSC_SESSION_COOKIE_PATH=/portal/` when mounted in a subdirectory.
+- Enforce HTTP → HTTPS `301` redirect in VirtualHost; the app automatically emits `Strict-Transport-Security: max-age=31536000; includeSubDomains` over HTTPS.
 
 ### Equivalent Nginx Protections (Required — Nginx Ignores `.htaccess`)
+Works for both root (`/`) and subdirectory (`/portal/`) deployments by matching directory boundaries with `(?:^|/portal)/`:
 ```nginx
-# Block dotfiles, VCS metadata, SQL files, backups, logs, and config templates
+# Block dotfiles, VCS metadata, SQL files, backups, logs, scripts, and config templates
 location ~* (?:/\.|\.(?:sql|log|bak|env|md|ps1|zip)$|mail_config.*\.php$) {
     deny all;
     return 403;
 }
 
-# Block all direct access to internal, legacy upload, log, and migration directories
-location ~* ^/(?:includes|logs|migrations|uploads|mailer|scripts|docs)/ {
+# Block all direct access to internal, legacy upload, log, migration, and CLI script directories
+# (prefix with /portal if deployed in a subdirectory)
+location ~* ^(?:/portal)?/(?:includes|logs|migrations|uploads|mailer|scripts|docs)/ {
     deny all;
     return 403;
 }
@@ -71,18 +108,62 @@ location ~* ^/(?:includes|logs|migrations|uploads|mailer|scripts|docs)/ {
 location ~ \.php$ {
     include fastcgi_params;
     fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+    fastcgi_param SWSC_BASE_URL https://complaints.swsc.edu.np;
     fastcgi_param SWSC_UPLOAD_STORAGE_DIR /var/lib/swsc_cmp/uploads;
+    fastcgi_param SWSC_SESSION_COOKIE_SECURE true;
     fastcgi_pass unix:/run/php/php8.2-fpm.sock;
 }
 ```
 
-### Production Go-Live Checklist
-- [ ] Compromised local Gmail App Password revoked and replaced via `SWSC_MAIL_*` env vars.
-- [ ] Default admin password (`admin123`) changed.
-- [ ] Least-privilege MySQL user created (`SELECT, INSERT, UPDATE, DELETE` on `swsc_cmp_db` only; no `root`).
-- [ ] Deployed from `dist/swsc_cmp-production-<sha>.zip` (zero `tests/`, `node_modules/`, screenshots, or dev configs in web root).
-- [ ] Valid TLS certificate + HTTP→HTTPS 301 redirect enabled.
-- [ ] `SWSC_UPLOAD_STORAGE_DIR` resides outside public web root (`0750`) and is included in encrypted off-host backups.
-- [ ] `php.ini` hardened (`display_errors=Off`, `log_errors=On`, `expose_php=Off`, `upload_max_filesize=4M`, `post_max_size=8M`, `date.timezone=Asia/Kathmandu`).
-- [ ] Automated daily MySQL + private attachment backups configured and **restore-tested**.
-- [ ] Live SMTP delivery verified end-to-end (welcome, complaint received with private tracking token, status update, password reset, teacher invitation).
+---
+
+## 5. Backup and Restoration Procedure
+
+### What Must Be Backed Up Together
+1. **Database**: consistent snapshot via `mysqldump --single-transaction --routines --triggers`.
+2. **Private attachments**: full encrypted copy of `SWSC_UPLOAD_STORAGE_DIR` (outside web root).
+3. **Configuration**: encrypted backup of environment variables / server VirtualHost config (never stored in Git).
+4. **Migration level**: record the latest applied SQL migration number (`006_reset_delivery_state.sql`).
+
+### Backup Commands
+```bash
+TS=$(date +%Y%m%d_%H%M%S)
+mysqldump -u swsc_backup -p --single-transaction --routines --triggers swsc_cmp_db > /secure/backups/swsc_db_${TS}.sql
+tar -czf /secure/backups/swsc_uploads_${TS}.tar.gz -C /var/lib/swsc_cmp uploads
+sha256sum /secure/backups/swsc_db_${TS}.sql /secure/backups/swsc_uploads_${TS}.tar.gz > /secure/backups/swsc_${TS}.sha256
+```
+
+### Restoration & Verification Commands
+```bash
+# 1. Verify checksums
+sha256sum -c /secure/backups/swsc_${TS}.sha256
+
+# 2. Restore database into clean target DB
+mysql -u root -p swsc_cmp_db < /secure/backups/swsc_db_${TS}.sql
+
+# 3. Restore private attachment directory with strict permissions
+mkdir -p /var/lib/swsc_cmp/uploads
+tar -xzf /secure/backups/swsc_uploads_${TS}.tar.gz -C /var/lib/swsc_cmp
+chown -R www-data:www-data /var/lib/swsc_cmp/uploads
+chmod 0750 /var/lib/swsc_cmp/uploads && find /var/lib/swsc_cmp/uploads -type f -exec chmod 0640 {} +
+
+# 4. Run preflight to confirm DB connectivity, migrations 001-006, and private storage
+php scripts/preflight.php --strict-production
+```
+
+> **Verification Status**: A full automated disposable backup/restoration drill (`tests/unit/backup_restore_test.php`) verified `mysqldump` → fresh DB restore + private attachment restore with exact row counts, `ON DELETE SET NULL` FK preservation, privacy-field separation, byte-for-byte SHA-256 attachment integrity, `finfo` MIME validation, and ownership resolution (**27/27 PASS**). You must still perform a restoration test on your actual production backup target after go-live.
+
+---
+
+## 6. Human Handover Go-Live Checklist (Required Before Production)
+
+- [ ] **Revoke & rotate** the previously exposed local Gmail App Password in Google Account Security; set fresh SMTP credentials via `SWSC_MAIL_*` env vars.
+- [ ] **Change default admin password** (`admin@swsc.edu.np` / `admin123`) and verify `php scripts/preflight.php --strict-production` reports `[PASS] Default Admin Password`.
+- [ ] **Provision least-privilege MySQL user** (`SELECT, INSERT, UPDATE, DELETE` on `swsc_cmp_db` only; no `root`, strong unique password).
+- [ ] **Deploy from `dist/swsc_cmp-production-FINAL.zip`** after verifying its SHA-256 checksum (zero `tests/`, `node_modules/`, screenshots, or dev configs in web root).
+- [ ] **Enable HTTPS + valid TLS certificate** with HTTP → HTTPS `301` redirect, `SWSC_BASE_URL=https://...`, and `SWSC_SESSION_COOKIE_SECURE=true`.
+- [ ] **Configure `SWSC_UPLOAD_STORAGE_DIR`** strictly outside the public web root (`0750` dir, `0640` files) and migrate any legacy uploads with `php scripts/migrate_uploads_to_private.php`.
+- [ ] **Apply Apache or Nginx server rules** blocking dotfiles, `.sql`, `.log`, `includes/`, `logs/`, `migrations/`, `uploads/`, `mailer/`, and `scripts/`.
+- [ ] **Harden `php.ini`** (`display_errors=Off`, `log_errors=On`, `expose_php=Off`, `date.timezone=Asia/Kathmandu`).
+- [ ] **Run live SMTP verification** on staging with `php scripts/preflight.php --send-test-email=<approved-test-inbox>` and verify end-to-end delivery for welcome, complaint received, status update, password reset, and teacher invitation emails.
+- [ ] **Schedule encrypted off-host daily backups** of both MySQL and `SWSC_UPLOAD_STORAGE_DIR`, and complete one real restoration drill on the production host.

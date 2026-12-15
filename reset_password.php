@@ -52,16 +52,18 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 // and user is still active. Clears token and increments session_version in one statement
                 // so concurrent requests cannot both consume the same token.
                 $update = $conn->prepare(
-                    'UPDATE users
+                    "UPDATE users
                      SET password = ?,
                          reset_token = NULL,
                          reset_expires = NULL,
                          reset_email_sent = 0,
+                         reset_delivery_state = 'none',
+                         reset_requested_at = NULL,
                          session_version = session_version + 1
                      WHERE user_id = ?
                        AND reset_token = ?
                        AND reset_expires > NOW()
-                       AND is_active = 1'
+                       AND is_active = 1"
                 );
                 $update->bind_param('sis', $hashed, $uid, $tokenHash);
                 $update->execute();

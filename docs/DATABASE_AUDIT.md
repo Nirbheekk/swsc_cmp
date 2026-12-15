@@ -76,6 +76,21 @@ All changes were implemented in two forward-only, idempotent migration scripts a
   - Live `swsc_cmp_db`: PASS (exact counts preserved, `internal_preserved: 3`, `public_copied: 0`).
 - **Rollback**: Restore `swsc_cmp_db_pre005_<ts>.sql`, or run `ALTER TABLE complaints DROP COLUMN IF EXISTS public_resolution_message; ALTER TABLE complaint_status_history DROP COLUMN IF EXISTS public_message; ALTER TABLE users DROP COLUMN IF EXISTS reset_email_sent;`.
 
+### `migrations/006_reset_delivery_state.sql`
+- **Purpose**: Add an explicit password-reset delivery state machine (`users.reset_delivery_state ENUM('none','pending','sent','failed') NOT NULL DEFAULT 'none'`) and claim timestamp (`users.reset_requested_at DATETIME DEFAULT NULL`) while preserving backward-compatible `users.reset_email_sent`. Allows atomic non-blocking delivery claims so repeated or concurrent public/admin reset requests never overwrite an active delivered or in-flight reset token and never hold DB transactions open during SMTP I/O.
+- **Data Preservation**: Idempotently backfills `reset_delivery_state = 'sent'` only for unexpired active rows with `reset_email_sent = 1`. Preserves all users, categories, complaints, internal remarks, public messages, attachments, foreign keys, and status history.
+- **Verification**:
+  - Fresh `database.sql` + migration 006: PASS (zero schema drift).
+  - Pre-006 live backup clone + active-token backfill check + idempotent double-run: PASS (`users: 6`, `categories: 13`, `complaints: 8`, `complaint_status_history: 1`, `reset_delivery_state='sent'` backfilled cleanly, FKs preserved).
+  - Live `swsc_cmp_db`: PASS (exact counts preserved: `users=6, categories=13, complaints=8, complaint_status_history=1`).
+- **Rollback**:
+  1. Preferred: restore pre-006 SQL backup (`swsc_cmp_db_pre006_backup.sql`).
+  2. Targeted DDL rollback (removes delivery-state metadata only; does not affect passwords or complaints):
+     ```sql
+     ALTER TABLE users DROP COLUMN IF EXISTS reset_requested_at;
+     ALTER TABLE users DROP COLUMN IF EXISTS reset_delivery_state;
+     ```
+
 ---
 
 ## 2B. Institutional Data Retention, Deactivation & Privacy Scope
@@ -95,7 +110,7 @@ All changes were implemented in two forward-only, idempotent migration scripts a
 | **Users (`users`)** | Prefer **Account Deactivation & Profile Scrubbing** (`admin/users.php`) over hard deletion. If a user row is ever hard-deleted, `complaints.user_id` uses `ON DELETE SET NULL`. | Disables account access and removes profile contact details while keeping institutional complaint records intact. |
 | **Complaints (`complaints`)** | Owners may delete only their own unreviewed `Pending` complaints. Once an administrator transitions a complaint out of `Pending`, deletion is locked. | Prevents destruction of complaints under active review or after resolution. |
 | **Status History (`complaint_status_history`)** | Immutable append-only audit log for every creation and status transition. `changed_by` uses `ON DELETE SET NULL` so admin account removal never erases history; `complaint_id` cascades only when an unreviewed `Pending` complaint is withdrawn. | Maintains accountability across reopened complaints and administrative reviews. |
-| **Uploaded Evidence (`uploads/`)** | Stored with random filenames; removed only after the corresponding DB `UPDATE` (replacement) or `DELETE` (Pending withdrawal) commits. | Prevents broken references and orphaned files. |
+| **Uploaded Evidence (`SWSC_UPLOAD_STORAGE_DIR`)** | Stored outside the web root with random filenames (`0640`); served via authenticated `attachment.php?id=`; removed only after DB `UPDATE` (replacement) or `DELETE` (Pending withdrawal) commits. | Prevents public exposure, broken references, and orphaned files. |
 | **Login Attempts (`login_attempts`)** | Rolling 24-hour retention (auto-pruned non-blockingly). | Sufficient for 15-minute brute-force throttling without long-term IP storage. |
 | **Password Reset Data (`users.reset_token`, `password_reset_requests`)** | Only SHA-256 token hashes stored; 1-hour TTL; atomically consumed on use; request logs auto-pruned after 24 hours. | Eliminates usable secrets at rest and bounds PII retention. |
 | **Teacher Invitations (`teacher_invitations`)** | Only SHA-256 token hashes stored; 24-hour TTL; single-use (`used_at` timestamp kept for onboarding audit). | Provides auditable record of who invited each faculty member without storing usable tokens. |
@@ -105,7 +120,7 @@ All changes were implemented in two forward-only, idempotent migration scripts a
 ### Additional Data Notes
 - **Legacy MD5 Account (`user_id = 2`)**: Confirmed 1 existing student record stores a 32-character hexadecimal MD5 hash while the remaining 5 accounts store 60-character bcrypt (`$2y$`) hashes. `verifyPassword()` verifies MD5 timing-safely via `hash_equals()` and immediately upgrades the stored hash to bcrypt on next login (verified by Playwright `tests/auth/login.spec.ts`), or the user can reset via `forgot_password.php`.
 - **Roll-Forward & Restore**:
-  - Apply migrations sequentially: `001_audit_hardening.sql` → `002_enforce_tracking_token_not_null.sql` → `003_security_remediation.sql` → `004_fix_complaints_user_fk.sql` → `005_public_resolution_message.sql`.
+  - Apply migrations sequentially: `001_audit_hardening.sql` → `002_enforce_tracking_token_not_null.sql` → `003_security_remediation.sql` → `004_fix_complaints_user_fk.sql` → `005_public_resolution_message.sql` → `006_reset_delivery_state.sql`.
   - Restore from backup if required: `Get-Content swsc_cmp_backup.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db`.
 
 ---

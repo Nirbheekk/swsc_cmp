@@ -9,15 +9,16 @@
 
 | Metric | Count |
 |---|---|
-| **PHP Syntax Lint (`php -l`)** | **31 / 31 PASS (0 errors)** |
-| **PHP Security Unit Tests (`tests/unit/security_unit_tests.php`)** | **28 / 28 PASS (0 failed; includes parallel OS-process reset & invite races + private storage webroot guard)** |
+| **PHP Syntax Lint (`php -l`)** | **36 / 36 PASS (0 errors)** |
+| **PHP Security Unit Tests (`tests/unit/security_unit_tests.php`)** | **40 / 40 PASS (0 failed; includes parallel OS-process reset claim/consumption & invite races, post-SMTP DB failure, repeated-request preservation, private storage webroot guard)** |
+| **Disposable Backup/Restore & Upload Migrator Drill (`tests/unit/backup_restore_test.php`)** | **27 / 27 PASS (0 failed)** |
 | **TypeScript Check (`tsc --noEmit`)** | **0 errors** |
-| **Total Playwright E2E Tests** | **53** |
-| **Playwright Passed** | **53** |
+| **Total Playwright E2E Tests** | **54** |
+| **Playwright Passed** | **54** |
 | **Playwright Failed** | **0** |
 | **Playwright Skipped / Flaky** | **0** |
 | **Browser CSP Violations & Console Errors** | **0** |
-| **Live External Gmail SMTP Test** | **NOT TESTED / BLOCKED** (pending App Password rotation & approved test mailbox) |
+| **Live External Gmail SMTP Test** | **NOT TESTED / BLOCKED** (pending App Password rotation & approved staging test mailbox; use `php scripts/preflight.php --send-test-email=<approved-inbox>`) |
 
 ---
 
@@ -25,7 +26,7 @@
 
 | Category | Spec Files | Verified Scenarios | Result |
 |---|---|---|---|
-| **Authentication** | `tests/auth/registration.spec.ts`, `login.spec.ts`, `logout.spec.ts`, `password-reset.spec.ts` | Homepage load, valid student/teacher registration + welcome email, duplicate email block, invalid email & weak password rejection, tampered admin role rejection, valid login + HttpOnly/SameSite cookie flags, brute-force rate limiting, user-enumeration defense, legacy MD5-to-bcrypt auto-upgrade, unauthenticated route redirects, real 5s idle session expiration, POST-only CSRF logout, end-to-end forgot/reset password with SHA-256 token verification, invalid & expired reset token rejection | PASS |
+| **Authentication** | `tests/auth/registration.spec.ts`, `login.spec.ts`, `logout.spec.ts`, `password-reset.spec.ts` | Homepage load, student-only registration + teacher/admin role tampering rejection, admin teacher invite + concurrent dual activation race, valid login + HttpOnly/SameSite cookie flags, fail-closed brute-force rate limiting, user-enumeration defense, legacy MD5-to-bcrypt auto-upgrade, unauthenticated route redirects, real 5s idle session expiration, POST-only CSRF logout, forgot/reset password with SHA-256 token verification, cooldown + account/IP limits, session_version invalidation, concurrent token consumption race, simultaneous public & admin reset POST races, post-cooldown preservation of delivered links, invalid & expired reset token rejection | PASS |
 | **Student** | `tests/student/student-dashboard.spec.ts`, `complaint-create.spec.ts`, `complaint-edit.spec.ts`, `complaint-delete.spec.ts`, `complaint-view.spec.ts` | Dashboard stats, standard complaint + user/admin emails, complaint with PNG image + image load verification, anonymous complaint (no student email), missing fields & oversized (>2 MB) upload rejection, My Complaints listing, detail view, Pending edit + attachment update, blocking edits on another student's or non-Pending complaint, Pending delete + filesystem cleanup, blocking deletes of another student's complaint | PASS |
 | **Teacher** | `tests/teacher/teacher-dashboard.spec.ts`, `teacher-complaint.spec.ts`, `teacher-access.spec.ts` | Teacher dashboard, full create/view/edit/delete lifecycle with image upload, direct URL isolation blocking `/student/*` and `/admin/*` | PASS |
 | **Admin** | `tests/admin/admin-dashboard.spec.ts`, `complaint-management.spec.ts`, `complaint-status.spec.ts`, `csv-export.spec.ts`, `email-settings.spec.ts` | Dashboard KPIs matching live SQL counts, combined status/priority/role filtering, full status transitions (`Pending -> Under Review -> In Progress -> Resolved -> In Progress`), `resolved_at` set on resolve and cleared on reopen with audit history & email verification, filtered CSV download with formula-injection neutralization and anonymous privacy, non-admin export block, masked SMTP settings + test email send | PASS |
