@@ -1,0 +1,75 @@
+# ==============================================================================
+# SWSC CMP - Nginx + PHP-FPM Staging / Production Template (PLACEHOLDERS)
+# Replace all <PLACEHOLDER> values before enabling. Nginx ignores .htaccess,
+# so all directory and file-extension blocks below are MANDATORY.
+# ==============================================================================
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name <STAGING_HOSTNAME>;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name <STAGING_HOSTNAME>;
+
+    root <STAGING_WEB_ROOT>;
+    index index.php;
+    server_tokens off;
+    autoindex off;
+
+    ssl_certificate     <TLS_CERT_PATH>;
+    ssl_certificate_key <TLS_KEY_PATH>;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+
+    # Restrict staging host to authorized test networks
+    allow <AUTHORIZED_TESTER_CIDR>;
+    deny all;
+
+    # Block dotfiles, VCS metadata, SQL files, logs, backups, scripts, and config templates
+    location ~* (?:/\.|\.(?:sql|log|bak|env|md|ps1|zip)$|mail_config.*\.php$) {
+        deny all;
+        return 403;
+    }
+
+    # Block all direct HTTP access to internal, legacy upload, log, migration, and CLI script dirs
+    # (prefix with /<SUBDIR> if mounted in a subdirectory)
+    location ~* ^/(?:includes|logs|migrations|uploads|mailer|scripts|docs)(?:/|$) {
+        deny all;
+        return 403;
+    }
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+
+    location ~ \.php$ {
+        try_files $uri =404;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME             $document_root$fastcgi_script_name;
+        fastcgi_param SWSC_BASE_URL               "https://<STAGING_HOSTNAME>";
+        fastcgi_param SWSC_TIMEZONE               "Asia/Kathmandu";
+        fastcgi_param SWSC_SESSION_TIMEOUT        "1800";
+        fastcgi_param SWSC_SESSION_COOKIE_SECURE  "true";
+        fastcgi_param SWSC_SESSION_COOKIE_PATH    "/";
+        fastcgi_param SWSC_DB_HOST                "<STAGING_DB_HOST>";
+        fastcgi_param SWSC_DB_NAME                "<STAGING_DB_NAME>";
+        fastcgi_param SWSC_DB_USER                "<STAGING_RUNTIME_DB_USER>";
+        fastcgi_param SWSC_DB_PASS                "<STRONG_RUNTIME_DB_PASSWORD>";
+        fastcgi_param SWSC_UPLOAD_STORAGE_DIR     "<STAGING_PRIVATE_STORAGE_DIR>";
+        fastcgi_param SWSC_MAIL_MODE              "smtp";
+        fastcgi_param SWSC_MAIL_HOST              "<SMTP_HOST>";
+        fastcgi_param SWSC_MAIL_PORT              "587";
+        fastcgi_param SWSC_MAIL_ENCRYPTION        "tls";
+        fastcgi_param SWSC_MAIL_SMTP_AUTH         "true";
+        fastcgi_param SWSC_MAIL_USERNAME          "<STAGING_SMTP_USERNAME>";
+        fastcgi_param SWSC_MAIL_PASSWORD          "<ROTATED_STAGING_SMTP_PASSWORD>";
+        fastcgi_param SWSC_MAIL_FROM              "<STAGING_SMTP_FROM>";
+        fastcgi_param SWSC_MAIL_FROM_NAME         "SWSC Complaint Portal (Staging)";
+        fastcgi_param SWSC_ADMIN_EMAILS           "<APPROVED_STAGING_TEST_INBOX>";
+        fastcgi_pass  <PHP_FPM_SOCKET_OR_HOST>;
+    }
+}

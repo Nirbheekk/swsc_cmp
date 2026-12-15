@@ -1,0 +1,70 @@
+# ==============================================================================
+# SWSC CMP - Apache 2.4 Staging / Production VirtualHost Template (PLACEHOLDERS)
+# Replace all <PLACEHOLDER> values with actual host values before enabling.
+# Never commit populated credentials or host-specific secrets to Git.
+# ==============================================================================
+
+# Global hardening (place in main httpd.conf / conf-available/security.conf):
+#   ServerTokens Prod
+#   ServerSignature Off
+
+<VirtualHost *:80>
+    ServerName <STAGING_HOSTNAME>
+    # Enforce HTTPS for every request
+    Redirect permanent / https://<STAGING_HOSTNAME>/
+</VirtualHost>
+
+<VirtualHost *:443>
+    ServerName <STAGING_HOSTNAME>
+    DocumentRoot <STAGING_WEB_ROOT>
+
+    SSLEngine on
+    SSLCertificateFile      <TLS_CERT_PATH>
+    SSLCertificateKeyFile   <TLS_KEY_PATH>
+    # SSLCertificateChainFile <TLS_CHAIN_PATH>
+    SSLProtocol             all -SSLv3 -TLSv1 -TLSv1.1
+    SSLHonorCipherOrder     off
+
+    # Application runtime environment variables (NEVER store secrets in web root)
+    SetEnv SWSC_BASE_URL              "https://<STAGING_HOSTNAME>"
+    SetEnv SWSC_TIMEZONE              "Asia/Kathmandu"
+    SetEnv SWSC_SESSION_TIMEOUT       "1800"
+    SetEnv SWSC_SESSION_COOKIE_SECURE "true"
+    SetEnv SWSC_SESSION_COOKIE_PATH   "/"
+
+    # Staging database (least-privilege runtime account ONLY: SELECT/INSERT/UPDATE/DELETE)
+    SetEnv SWSC_DB_HOST               "<STAGING_DB_HOST>"
+    SetEnv SWSC_DB_NAME               "<STAGING_DB_NAME>"
+    SetEnv SWSC_DB_USER               "<STAGING_RUNTIME_DB_USER>"
+    SetEnv SWSC_DB_PASS               "<STRONG_RUNTIME_DB_PASSWORD>"
+
+    # Private attachment storage strictly OUTSIDE <STAGING_WEB_ROOT> (0750 dir, 0640 files)
+    SetEnv SWSC_UPLOAD_STORAGE_DIR    "<STAGING_PRIVATE_STORAGE_DIR>"
+
+    # Fresh rotated staging SMTP credentials (NEVER reuse compromised credentials)
+    SetEnv SWSC_MAIL_MODE             "smtp"
+    SetEnv SWSC_MAIL_HOST             "<SMTP_HOST>"
+    SetEnv SWSC_MAIL_PORT             "587"
+    SetEnv SWSC_MAIL_ENCRYPTION       "tls"
+    SetEnv SWSC_MAIL_SMTP_AUTH        "true"
+    SetEnv SWSC_MAIL_USERNAME         "<STAGING_SMTP_USERNAME>"
+    SetEnv SWSC_MAIL_PASSWORD         "<ROTATED_STAGING_SMTP_PASSWORD>"
+    SetEnv SWSC_MAIL_FROM             "<STAGING_SMTP_FROM>"
+    SetEnv SWSC_MAIL_FROM_NAME        "SWSC Complaint Portal (Staging)"
+    SetEnv SWSC_ADMIN_EMAILS          "<APPROVED_STAGING_TEST_INBOX>"
+
+    # Restrict staging access to authorized testers / VPN / office IP ranges
+    <Directory "<STAGING_WEB_ROOT>">
+        Options -Indexes -FollowSymLinks +SymLinksIfOwnerMatch
+        AllowOverride All
+        Require ip <AUTHORIZED_TESTER_CIDR>
+    </Directory>
+
+    # Explicit VirtualHost-level denials (defense-in-depth alongside .htaccess)
+    <DirectoryMatch "^<STAGING_WEB_ROOT>/(includes|logs|migrations|uploads|mailer|scripts|docs)(/|$)">
+        Require all denied
+    </DirectoryMatch>
+
+    ErrorLog  <APACHE_LOG_DIR>/swsc_cmp_staging_error.log
+    CustomLog <APACHE_LOG_DIR>/swsc_cmp_staging_access.log combined
+</VirtualHost>

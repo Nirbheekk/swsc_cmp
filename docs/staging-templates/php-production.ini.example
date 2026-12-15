@@ -1,0 +1,30 @@
+; ==============================================================================
+; SWSC CMP - Hardened PHP Configuration Drop-In (Staging & Production)
+; Place in php.d/99-swsc-cmp.ini (or apply equivalent settings in php.ini).
+; Do NOT modify global host php.ini without host administrator approval.
+; ==============================================================================
+
+; Error handling & fingerprinting defense
+display_errors = Off
+display_startup_errors = Off
+log_errors = On
+error_reporting = E_ALL & ~E_DEPRECATED & ~E_STRICT
+expose_php = Off
+
+; Timezone (matches MariaDB/MySQL Asia/Kathmandu)
+date.timezone = Asia/Kathmandu
+
+; Upload & execution limits (app enforces 2 MB max image size)
+file_uploads = On
+upload_max_filesize = 4M
+post_max_size = 8M
+max_file_uploads = 5
+max_execution_time = 30
+memory_limit = 128M
+
+; Hardened session defaults (reinforced by includes/db.php)
+session.use_strict_mode = 1
+session.use_only_cookies = 1
+session.cookie_httponly = 1
+session.cookie_secure = 1
+session.cookie_samesite = Lax

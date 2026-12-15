@@ -1,0 +1,38 @@
+-- ==============================================================================
+-- SWSC CMP - Staging / Production Database & Account Setup Template (PLACEHOLDERS)
+-- Run as DBA on the dedicated staging/production database host ONLY.
+-- NEVER reuse production credentials on staging; NEVER grant global/DDL rights
+-- to the PHP runtime account.
+-- ==============================================================================
+
+-- 1. Create dedicated database
+CREATE DATABASE IF NOT EXISTS `<STAGING_DB_NAME>`
+  CHARACTER SET utf8mb4
+  COLLATE utf8mb4_unicode_ci;
+
+-- 2. Create least-privilege RUNTIME account for the PHP web application
+--    Allowed: SELECT, INSERT, UPDATE, DELETE on `<STAGING_DB_NAME>`.* ONLY
+CREATE USER '<STAGING_RUNTIME_DB_USER>'@'<APP_DB_CLIENT_HOST>'
+  IDENTIFIED BY '<STRONG_UNIQUE_RUNTIME_PASSWORD>';
+GRANT SELECT, INSERT, UPDATE, DELETE
+  ON `<STAGING_DB_NAME>`.*
+  TO '<STAGING_RUNTIME_DB_USER>'@'<APP_DB_CLIENT_HOST>';
+
+-- 3. Create separate temporary/controlled MIGRATION account
+--    Allowed: DB-scoped DML + DDL required by migrations 001-006 ONLY
+--    (DROP is required by migration 004 when replacing a legacy ON DELETE CASCADE FK)
+CREATE USER '<STAGING_MIGRATOR_DB_USER>'@'<MIGRATION_CLIENT_HOST>'
+  IDENTIFIED BY '<STRONG_UNIQUE_MIGRATION_PASSWORD>';
+GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, DROP
+  ON `<STAGING_DB_NAME>`.*
+  TO '<STAGING_MIGRATOR_DB_USER>'@'<MIGRATION_CLIENT_HOST>';
+
+FLUSH PRIVILEGES;
+
+-- 4. Verify grants before running application preflight
+SHOW GRANTS FOR '<STAGING_RUNTIME_DB_USER>'@'<APP_DB_CLIENT_HOST>';
+SHOW GRANTS FOR '<STAGING_MIGRATOR_DB_USER>'@'<MIGRATION_CLIENT_HOST>';
+
+-- 5. AFTER migrations complete, lock or revoke the temporary migration account:
+-- ALTER USER '<STAGING_MIGRATOR_DB_USER>'@'<MIGRATION_CLIENT_HOST>' ACCOUNT LOCK;
+-- (or REVOKE ALL PRIVILEGES ON `<STAGING_DB_NAME>`.* FROM '<STAGING_MIGRATOR_DB_USER>'@'<MIGRATION_CLIENT_HOST>'; FLUSH PRIVILEGES;)
