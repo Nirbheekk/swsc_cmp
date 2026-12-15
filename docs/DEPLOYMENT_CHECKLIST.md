@@ -56,7 +56,7 @@ The production ZIP (`dist/swsc_cmp-production-FINAL.zip`) deliberately omits sec
 
 1. **Rotate Credentials First**: Revoke the previously exposed local Gmail App Password in Google Account Security and issue fresh staging SMTP credentials.
 2. **Deploy Production Archive**: Build via `powershell -ExecutionPolicy Bypass -File scripts\build_production_zip.ps1 -OutputPath dist\swsc_cmp-production-FINAL.zip`, verify its SHA-256 checksum, and extract to the staging web root.
-3. **Database**: Back up existing staging DB, apply migrations `001`→`006` in order, and verify row counts match.
+3. **Database**: Back up existing staging DB, apply migrations `001`→`007` in order, and verify row counts and `complaints.category_id NOT NULL` + `ON DELETE RESTRICT` parity match.
 4. **Private Storage**: Create `SWSC_UPLOAD_STORAGE_DIR` outside the web root (`0750`); run `scripts/migrate_uploads_to_private.php` if migrating legacy uploads (verifies SHA-256 checksums and resolves destination collisions safely without deleting originals).
 5. **Run CLI Production Preflight**:
    ```bash
@@ -147,7 +147,7 @@ location ~ \.php$ {
 1. **Database**: consistent snapshot via `mysqldump --single-transaction --routines --triggers`.
 2. **Private attachments**: full encrypted copy of `SWSC_UPLOAD_STORAGE_DIR` (outside web root).
 3. **Configuration**: encrypted backup of environment variables / server VirtualHost config (never stored in Git).
-4. **Migration level**: record the latest applied SQL migration number (`006_reset_delivery_state.sql`).
+4. **Migration level**: record the latest applied SQL migration number (`007_normalize_category_foreign_key.sql`).
 
 ### Backup Commands
 ```bash
@@ -171,7 +171,7 @@ tar -xzf /secure/backups/swsc_uploads_${TS}.tar.gz -C /var/lib/swsc_cmp
 chown -R www-data:www-data /var/lib/swsc_cmp/uploads
 chmod 0750 /var/lib/swsc_cmp/uploads && find /var/lib/swsc_cmp/uploads -type f -exec chmod 0640 {} +
 
-# 4. Run preflight to confirm DB connectivity, migrations 001-006, and private storage
+# 4. Run preflight to confirm DB connectivity, migrations 001-007, and private storage
 php scripts/preflight.php --strict-production
 ```
 

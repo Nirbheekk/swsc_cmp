@@ -61,6 +61,7 @@ Get-Content migrations\003_security_remediation.sql -Raw | & "C:\xampp\mysql\bin
 Get-Content migrations\004_fix_complaints_user_fk.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db
 Get-Content migrations\005_public_resolution_message.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db
 Get-Content migrations\006_reset_delivery_state.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db
+Get-Content migrations\007_normalize_category_foreign_key.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db
 ```
 
 ### Production Preflight & Staging SMTP Checker
@@ -199,6 +200,7 @@ Run the PHP security unit test suite, database privilege policy tests, and dispo
 ```powershell
 & "C:\xampp\php\php.exe" tests\unit\security_unit_tests.php
 & "C:\xampp\php\php.exe" tests\unit\preflight_privilege_tests.php
+& "C:\xampp\php\php.exe" tests\unit\schema_parity_test.php
 & "C:\xampp\php\php.exe" tests\unit\backup_restore_test.php
 ```
 

@@ -20,12 +20,10 @@ Use this runbook when provisioning and validating a dedicated staging server pri
 ## 2. Deploy Verified Production Archive
 
 1. Verify archive integrity before upload/extraction:
-   - Archive: `dist/swsc_cmp-production-FINAL.zip`
-   - Commit: `622c21fced0d3249083ec33ca9c35dfcead2b240`
-   - SHA-256: `5efdec655e6036be1f7f233b6584234c2d44b5e5f984f4be7ba6dea1177ec3a4`
-2. Extract into `<STAGING_WEB_ROOT>` with read-only permissions on PHP/CSS/JS; make only `logs/` and `<STAGING_PRIVATE_STORAGE_DIR>` writable by the PHP user.
+   - Archive: `dist/swsc_cmp-production-FINAL.zip` (verify current release SHA-256 against the release report before extracting)
+2. Extract into `<STAGING_WEB_ROOT>` (either directly as VirtualHost root by placing the contents of `swsc_cmp/` at `<STAGING_WEB_ROOT>`, or as a subdirectory `<STAGING_WEB_ROOT>/swsc_cmp` with `SWSC_BASE_URL=https://<STAGING_HOSTNAME>/swsc_cmp` and `SWSC_SESSION_COOKIE_PATH=/swsc_cmp/`) with read-only permissions on PHP/CSS/JS; make only `logs/` and `<STAGING_PRIVATE_STORAGE_DIR>` writable by the PHP user.
 3. Configure Apache ([`apache-vhost.conf.example`](apache-vhost.conf.example)) or Nginx ([`nginx-site.conf.example`](nginx-site.conf.example)) and PHP ([`php-production.ini.example`](php-production.ini.example)).
-4. Import `database.sql` (or apply migrations `001`→`006` in order) using `<STAGING_MIGRATOR_DB_USER>`, then lock/revoke the migration account.
+4. Import `database.sql` (or apply migrations `001`→`007` in order) using `<STAGING_MIGRATOR_DB_USER>`, then lock/revoke the migration account.
 5. Immediately change the default administrator password (`admin@swsc.edu.np`) to a strong unique staging password.
 
 ---

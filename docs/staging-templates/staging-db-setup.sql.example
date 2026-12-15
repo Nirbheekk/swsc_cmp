@@ -19,8 +19,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE
   TO '<STAGING_RUNTIME_DB_USER>'@'<APP_DB_CLIENT_HOST>';
 
 -- 3. Create separate temporary/controlled MIGRATION account
---    Allowed: DB-scoped DML + DDL required by migrations 001-006 ONLY
---    (DROP is required by migration 004 when replacing a legacy ON DELETE CASCADE FK)
+--    Allowed: DB-scoped DML + DDL required by migrations 001-007 ONLY
+--    (DROP is required by migrations 004 & 007 when replacing legacy FKs)
 CREATE USER '<STAGING_MIGRATOR_DB_USER>'@'<MIGRATION_CLIENT_HOST>'
   IDENTIFIED BY '<STRONG_UNIQUE_MIGRATION_PASSWORD>';
 GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, DROP

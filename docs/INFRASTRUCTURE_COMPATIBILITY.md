@@ -11,10 +11,10 @@ This document records empirical compatibility verification of SWSC Complaint Man
 
 | Component | Tested Patch Version | Official GA Release | Active / Community EOL | Selection |
 |---|---|---|---|---|
-| **PHP 8.5** | `8.5.13` | 2025-11-20 | Bug fixes: 2027-12-31 · Security EOL: **2029-12-31** | **Primary Target** (mature `.13` patch, 0 warnings) |
-| **PHP 8.6** | `8.6.0` | 2026-11-19 | Bug fixes: 2028-12-31 · Security EOL: **2030-12-31** | **Verified Forward Alternative** (defer until `.1+` patches mature) |
-| **MariaDB 11.8 LTS** | `11.8.10` | 2025-06-04 | Community LTS EOL: **2028-06-04** | **Primary Target** (verified end-to-end with PHP 8.5.13 + Playwright) |
-| **MariaDB 11.4 LTS** | `11.4.14` | 2024-05-29 | Community LTS EOL: **2029-05-29** | **Verified Fallback LTS** (longer community EOL window if preferred) |
+| **PHP 8.5** | `8.5.13` (deploy latest 8.5.x security patch) | 2025-11-20 | Bug fixes: 2027-12-31 · Security EOL: **2029-12-31** | **Primary Target** (mature patch series, 0 warnings) |
+| **PHP 8.6** | `8.6.0` (tested compatibility target) | 2026-11-19 | Bug fixes: 2028-12-31 · Security EOL: **2030-12-31** | **Verified Forward Alternative** (defer until `.1+` patches mature) |
+| **MariaDB 11.8 LTS** | `11.8.10` (deploy latest 11.8.x LTS patch) | 2025-06-04 | Community LTS EOL: **2028-06-04** | **Primary Target** (full 4-cell matrix verified) |
+| **MariaDB 11.4 LTS** | `11.4.14` (deploy latest 11.4.x LTS patch) | 2024-05-29 | Community LTS EOL: **2029-05-29** | **Verified Fallback LTS** (full 4-cell matrix verified; longer community EOL) |
 
 > **Legacy Local Stack Warning:** PHP 8.0.30 and MariaDB 10.4.32 (XAMPP) are End-of-Life and must **not** be used in staging or production.
 
@@ -41,14 +41,13 @@ All tests ran in isolated disposable MariaDB instances (`STRICT_TRANS_TABLES,ERR
 
 | Check | PHP 8.5.13 + MariaDB 11.8.10 | PHP 8.6.0 + MariaDB 11.8.10 | PHP 8.5.13 + MariaDB 11.4.14 | PHP 8.6.0 + MariaDB 11.4.14 |
 |---|---|---|---|---|
-| PHP Syntax Lint (`php -l`, strict `E_ALL`) | 38 / 38 PASS (0 warns) | 38 / 38 PASS (0 warns) | 38 / 38 PASS (0 warns) | 38 / 38 PASS (0 warns) |
-| Fresh Install + Runtime Preflight (`--strict-production`) | **PASS=17, FAIL=0** | *(verified)* | **PASS=17, FAIL=0** | *(verified)* |
-| Migration Account Policy (`migration=PASS`, `runtime=FAIL`) | **PASS** | *(verified)* | **PASS** | *(verified)* |
-| Legacy 10.4 Schema → Migrations `001`–`006` (×2 Idempotent) | **PASS** (FK=`SET NULL`, 0 loss) | *(verified)* | **PASS** (FK=`SET NULL`, 0 loss) | *(verified)* |
+| PHP Syntax Lint (`php -l`, strict `E_ALL`) | 39 / 39 PASS (0 warns) | 39 / 39 PASS (0 warns) | 39 / 39 PASS (0 warns) | 39 / 39 PASS (0 warns) |
+| Fresh Install + Runtime Preflight (`--strict-production`, `001`–`007`) | **PASS=17, FAIL=0** | **PASS=17, FAIL=0** | **PASS=17, FAIL=0** | **PASS=17, FAIL=0** |
+| Schema Parity & Migration `001`–`007` ×2 (`schema_parity_test.php`) | **17 / 17 PASS** | **17 / 17 PASS** | **17 / 17 PASS** | **17 / 17 PASS** |
 | Security & Reset Unit Suite (`security_unit_tests.php`) | **55 / 55 PASS** | **55 / 55 PASS** | **55 / 55 PASS** | **55 / 55 PASS** |
 | DB Privilege Suite (`preflight_privilege_tests.php`) | **30 / 30 PASS** | **30 / 30 PASS** | **30 / 30 PASS** | **30 / 30 PASS** |
 | Backup/Restore & Upload Migrator (`backup_restore_test.php`) | **27 / 27 PASS** | **27 / 27 PASS** | **27 / 27 PASS** | **27 / 27 PASS** |
-| Playwright Full E2E Suite (55 tests, 0 PHP warnings) | **55 / 55 PASS** | **55 / 55 PASS** (CSV retest 0 warns) | — | — |
+| Playwright Full E2E Suite (55 tests, 0 PHP warnings) | **55 / 55 PASS** | **55 / 55 PASS** | **55 / 55 PASS** | **55 / 55 PASS** |
 
 Zero schema modifications were required for MariaDB 11.8.10 or MariaDB 11.4.14 compatibility. `EXPLAIN` verified index usage on `idx_complaints_user_status`, `idx_complaints_created_at`, `tracking_token`, and covering index `idx_attempts_email_ip`.
 

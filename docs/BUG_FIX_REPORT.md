@@ -2,11 +2,11 @@
 
 ## 1. Summary
 
-- **Total Functional / Architectural / UI Bugs Discovered**: 21
-- **Total Functional / Architectural / UI Bugs Fixed**: 21
+- **Total Functional / Architectural / UI Bugs Discovered**: 22
+- **Total Functional / Architectural / UI Bugs Fixed**: 22
 - **Total Security & Privacy Issues Discovered**: 33 (14 Round-1 + 19 Round-2/3/Final remediations; see `docs/SECURITY_AUDIT.md`)
 - **Total Security & Privacy Issues Fixed**: 33
-- **PHP Syntax Errors**: 0 across all 38 PHP files under PHP 8.0.30, PHP 8.5.13, and PHP 8.6.0
+- **PHP Syntax Errors**: 0 across all 39 PHP files under PHP 8.5.13 and PHP 8.6.0
 
 ---
 
@@ -35,3 +35,4 @@
 | BUG-19 | High | `scripts/preflight.php`, `includes/db_privilege_policy.php` | Preflight only checked `ALL PRIVILEGES ON *.*` / `SUPER` and could miss individual excessive global or DB-level grants or fail to report unverified grant inspections clearly. | Built full MySQL 8 & MariaDB 10.4+ `SHOW GRANTS` parser and dual-policy (`runtime` vs `migration`) evaluator reporting `[FAIL]` on any excessive/missing/unrecognized grant and `[NOT VERIFIED]` (never `PASS`) with manual DBA SQL when inspection fails. | `tests/unit/preflight_privilege_tests.php` (30/30 PASS incl. live disposable MariaDB accounts) |
 | BUG-20 | Medium | `admin/export.php`, `scripts/preflight.php`, `docs/staging-templates/php-production.ini.example` | PHP 8.4/8.5/8.6 deprecations caught by static + live runtime E2E testing: `fputcsv()` omitted explicit `$escape` parameter (emitting `E_DEPRECATED` on CSV export), `mysqli::ping()` deprecated in PHP 8.4+, and `E_STRICT` deprecated in PHP 8.4+. | Updated `fputcsv()` to pass explicit `',', '"', ''` (RFC 4180), replaced `$conn->ping()` with `$conn->query('SELECT 1')`, removed `E_STRICT` from recommended `php.ini`. | Verified 0 warnings/deprecations across 55 Playwright E2E + CSV retest + 38-file strict `E_ALL` lint on PHP 8.5.13 & PHP 8.6.0 |
 | BUG-21 | Low-Medium | `includes/db.php`, `playwright.config.ts`, `tests/helpers/db.ts`, `tests/unit/*.php` | Hardcoded default MySQL/MariaDB port prevented connecting to non-default managed or side-by-side DB ports via environment variables. | Added backward-compatible `SWSC_DB_PORT` (`DB_PORT`, default `3306`) across runtime and test harness. | Verified against isolated MariaDB 11.8.10 (port 3318) & 11.4.14 (port 3314) |
+| BUG-22 | High | `migrations/007_normalize_category_foreign_key.sql`, `scripts/preflight.php` | Fresh `database.sql` defined `complaints.category_id NOT NULL` + `ON DELETE RESTRICT`, whereas historical legacy databases kept nullable `category_id` + `ON DELETE SET NULL`, causing schema and deletion-behavior drift between fresh and upgraded installs. | Added idempotent Migration 007 (validating zero NULL/orphaned rows before DDL, dynamically replacing non-RESTRICT category FKs with `ON DELETE RESTRICT`, enforcing `NOT NULL`, pure no-op when already compliant) and added `001`–`007` category FK parity check to `scripts/preflight.php`. | `tests/unit/schema_parity_test.php` (17/17 PASS on both MariaDB 11.8.10 & 11.4.14 LTS) |

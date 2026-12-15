@@ -145,6 +145,7 @@ try {
         'swsc_cmp/migrations/004_fix_complaints_user_fk.sql',
         'swsc_cmp/migrations/005_public_resolution_message.sql',
         'swsc_cmp/migrations/006_reset_delivery_state.sql',
+        'swsc_cmp/migrations/007_normalize_category_foreign_key.sql',
         'swsc_cmp/scripts/.htaccess',
         'swsc_cmp/scripts/migrate_uploads_to_private.php',
         'swsc_cmp/scripts/preflight.php',

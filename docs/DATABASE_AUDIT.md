@@ -91,6 +91,22 @@ All changes were implemented in two forward-only, idempotent migration scripts a
      ALTER TABLE users DROP COLUMN IF EXISTS reset_delivery_state;
      ```
 
+### `migrations/007_normalize_category_foreign_key.sql`
+- **Canonical Policy Decision**: `complaints.category_id INT NOT NULL` with `FOREIGN KEY (category_id) REFERENCES categories(category_id) ON DELETE RESTRICT`.
+  - **Rationale**: Every complaint requires a valid category on creation/edit (`validateCategoryExists()`), and institutional reporting/governance requires preserving category classifications rather than silently nulling them out on accidental category deletion. Deleting a category referenced by complaints is blocked (`errno 1451`); deleting an unreferenced category succeeds cleanly.
+- **Safety & Idempotency**:
+  - Validates existing data **before** any DDL change: aborts cleanly without dropping existing FKs if any complaint has `NULL` or orphaned `category_id`.
+  - Dynamically resolves the actual category FK constraint name via single-table `information_schema.REFERENTIAL_CONSTRAINTS`.
+  - Pure no-op on fresh installs and already-normalized DBs (never drops an existing valid `RESTRICT` FK).
+- **Verification (`tests/unit/schema_parity_test.php`, 17/17 PASS on both MariaDB 11.8.10 LTS & 11.4.14 LTS)**:
+  - Fresh `database.sql` + `007` ×2: PASS (pure no-op, original constraint preserved).
+  - Legacy MariaDB 10.4 schema (custom `SET NULL` category FK + `CASCADE` user FK) → `001`–`007` ×2: PASS (`SHOW CREATE TABLE complaints` parity with fresh install).
+  - Previously migrated `001`–`006` DB (`complaints_ibfk_2 SET NULL`) → `007` ×2: PASS.
+  - Partially migrated DBs (missing category FK; nullable `RESTRICT` column) → `007` ×2: PASS.
+  - Fail-safe abort test with `category_id = NULL`: PASS (aborts before DDL, existing FK & row preserved).
+  - Live `swsc_cmp_db`: untouched per safety rules; apply `007` during staging/production upgrade window after backup.
+- **Rollback**: Restore pre-007 SQL backup (or manually drop `fk_complaints_category_restrict`, set `category_id INT DEFAULT NULL`, and re-add `ON DELETE SET NULL`).
+
 ---
 
 ## 2B. Institutional Data Retention, Deactivation & Privacy Scope
@@ -120,7 +136,7 @@ All changes were implemented in two forward-only, idempotent migration scripts a
 ### Additional Data Notes
 - **Legacy MD5 Account (`user_id = 2`)**: Confirmed 1 existing student record stores a 32-character hexadecimal MD5 hash while the remaining 5 accounts store 60-character bcrypt (`$2y$`) hashes. `verifyPassword()` verifies MD5 timing-safely via `hash_equals()` and immediately upgrades the stored hash to bcrypt on next login (verified by Playwright `tests/auth/login.spec.ts`), or the user can reset via `forgot_password.php`.
 - **Roll-Forward & Restore**:
-  - Apply migrations sequentially: `001_audit_hardening.sql` → `002_enforce_tracking_token_not_null.sql` → `003_security_remediation.sql` → `004_fix_complaints_user_fk.sql` → `005_public_resolution_message.sql` → `006_reset_delivery_state.sql`.
+  - Apply migrations sequentially: `001_audit_hardening.sql` → `002_enforce_tracking_token_not_null.sql` → `003_security_remediation.sql` → `004_fix_complaints_user_fk.sql` → `005_public_resolution_message.sql` → `006_reset_delivery_state.sql` → `007_normalize_category_foreign_key.sql`.
   - Restore from backup if required: `Get-Content swsc_cmp_backup.sql -Raw | & "C:\xampp\mysql\bin\mysql.exe" -u root swsc_cmp_db`.
 
 ---
@@ -152,4 +168,5 @@ Exact privilege requirements by migration:
 - `003_security_remediation.sql`: `CREATE, ALTER, REFERENCES`
 - `004_fix_complaints_user_fk.sql`: `ALTER, REFERENCES, DROP` (for dropping a legacy `ON DELETE CASCADE` foreign key when present)
 - `005_public_resolution_message.sql`: `ALTER`
-- `006_reset_delivery_state.sql`: `ALTER, UPDATE` (existing schema already supports uncertain-delivery preservation without a Migration 007)
+- `006_reset_delivery_state.sql`: `ALTER, UPDATE`
+- `007_normalize_category_foreign_key.sql`: `SELECT, ALTER, REFERENCES, DROP` (drops legacy `ON DELETE SET NULL` category FK before enforcing `NOT NULL` + `ON DELETE RESTRICT`)

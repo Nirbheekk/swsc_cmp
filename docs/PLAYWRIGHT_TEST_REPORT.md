@@ -9,15 +9,13 @@
 
 | Metric | Count |
 |---|---|
-| **PHP Syntax Lint (`php -l`)** | **38 / 38 PASS (0 errors; dev & production packages verified)** |
-| **PHP Security & Reset Unit Tests (`tests/unit/security_unit_tests.php`)** | **55 / 55 PASS (0 failed; includes stale-pending >2m/>1h preservation, SMTP timeout/drop vs definite rejection, post-SMTP DB failure, parallel OS-process reset/invite races, fail-closed limiters)** |
-| **Preflight DB Privilege Tests (`tests/unit/preflight_privilege_tests.php`)** | **30 / 30 PASS (0 failed; MySQL 8 + MariaDB grant parser, runtime vs migration policies, permission-denied `NOT VERIFIED`, 4 live disposable MariaDB accounts)** |
-| **Disposable Backup/Restore & Upload Migrator Drill (`tests/unit/backup_restore_test.php`)** | **27 / 27 PASS (0 failed)** |
+| **PHP Syntax Lint (`php -l`, strict `E_ALL`)** | **39 / 39 PASS (0 errors, 0 warnings under PHP 8.5.13 & PHP 8.6.0)** |
+| **Schema Parity & Migration 007 (`tests/unit/schema_parity_test.php`)** | **17 / 17 PASS on MariaDB 11.8.10 LTS & 17 / 17 PASS on MariaDB 11.4.14 LTS** |
+| **PHP Security & Reset Unit Tests (`tests/unit/security_unit_tests.php`)** | **55 / 55 PASS across all 4 PHP 8.5/8.6 × MariaDB 11.8/11.4 cells** |
+| **Preflight DB Privilege Tests (`tests/unit/preflight_privilege_tests.php`)** | **30 / 30 PASS across all 4 PHP 8.5/8.6 × MariaDB 11.8/11.4 cells** |
+| **Disposable Backup/Restore & Upload Migrator Drill (`tests/unit/backup_restore_test.php`)** | **27 / 27 PASS across all 4 PHP 8.5/8.6 × MariaDB 11.8/11.4 cells** |
 | **TypeScript Check (`tsc --noEmit`)** | **0 errors** |
-| **Total Playwright E2E Tests** | **55** |
-| **Playwright Passed** | **55** |
-| **Playwright Failed** | **0** |
-| **Playwright Skipped / Flaky** | **0** |
+| **Playwright Full E2E Matrix (4 cells × 55 tests = 220 runs)** | **55/55 PASS on PHP 8.5.13 × MariaDB 11.8.10 · 55/55 PASS on PHP 8.6.0 × MariaDB 11.8.10 · 55/55 PASS on PHP 8.5.13 × MariaDB 11.4.14 · 55/55 PASS on PHP 8.6.0 × MariaDB 11.4.14 (0 PHP warnings)** |
 | **Browser CSP Violations & Console Errors** | **0** |
 | **Live External Gmail SMTP Test** | **NOT TESTED / BLOCKED** (pending App Password rotation & approved staging test mailbox; use `php scripts/preflight.php --send-test-email=<approved-inbox>`) |
 

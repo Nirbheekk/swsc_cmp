@@ -192,7 +192,7 @@ if ($dbConnected && $conn instanceof mysqli) {
         }
     }
 
-    // 6. Schema & migrations 001-006 check
+    // 6. Schema & migrations 001-007 check
     $expectedTables = [
         'users',
         'categories',
@@ -222,6 +222,7 @@ if ($dbConnected && $conn instanceof mysqli) {
         ['users', 'reset_delivery_state'],
         ['users', 'reset_requested_at'],
         ['complaints', 'tracking_token'],
+        ['complaints', 'category_id'],
         ['complaints', 'public_resolution_message'],
         ['complaint_status_history', 'public_message'],
     ];
@@ -230,6 +231,7 @@ if ($dbConnected && $conn instanceof mysqli) {
     );
     $missingCols = [];
     $tokenNullable = false;
+    $categoryNullable = false;
     foreach ($expectedCols as [$tbl, $col]) {
         $colStmt->bind_param('sss', $dbNameVal, $tbl, $col);
         $colStmt->execute();
@@ -238,6 +240,8 @@ if ($dbConnected && $conn instanceof mysqli) {
             $missingCols[] = "$tbl.$col";
         } elseif ($tbl === 'complaints' && $col === 'tracking_token' && strtoupper((string)$cr['IS_NULLABLE']) === 'YES') {
             $tokenNullable = true;
+        } elseif ($tbl === 'complaints' && $col === 'category_id' && strtoupper((string)$cr['IS_NULLABLE']) === 'YES') {
+            $categoryNullable = true;
         }
     }
 
@@ -249,8 +253,27 @@ if ($dbConnected && $conn instanceof mysqli) {
     $fkRow = $fkStmt->get_result()->fetch_assoc();
     $fkRule = strtoupper((string)($fkRow['DELETE_RULE'] ?? 'MISSING'));
 
-    if (count($missingTables) === 0 && count($missingCols) === 0 && !$tokenNullable && $fkRule === 'SET NULL') {
-        reportCheck('PASS', 'Database Migrations (001-006)', 'All 8 tables, required columns, NOT NULL tracking_token, and ON DELETE SET NULL FK verified.');
+    $catFkStmt = $conn->prepare(
+        "SELECT DELETE_RULE FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = ? AND TABLE_NAME = 'complaints' AND REFERENCED_TABLE_NAME = 'categories' LIMIT 1"
+    );
+    $catFkStmt->bind_param('s', $dbNameVal);
+    $catFkStmt->execute();
+    $catFkRow = $catFkStmt->get_result()->fetch_assoc();
+    $catFkRule = strtoupper((string)($catFkRow['DELETE_RULE'] ?? 'MISSING'));
+
+    if (
+        count($missingTables) === 0
+        && count($missingCols) === 0
+        && !$tokenNullable
+        && !$categoryNullable
+        && $fkRule === 'SET NULL'
+        && $catFkRule === 'RESTRICT'
+    ) {
+        reportCheck(
+            'PASS',
+            'Database Migrations (001-007)',
+            'All 8 tables, required columns, NOT NULL tracking_token & category_id, users FK SET NULL, and categories FK RESTRICT verified.'
+        );
     } else {
         $issues = [];
         if (count($missingTables) > 0) {
@@ -262,10 +285,16 @@ if ($dbConnected && $conn instanceof mysqli) {
         if ($tokenNullable) {
             $issues[] = 'complaints.tracking_token is still nullable';
         }
+        if ($categoryNullable) {
+            $issues[] = 'complaints.category_id is still nullable (apply migration 007)';
+        }
         if ($fkRule !== 'SET NULL') {
             $issues[] = 'complaints->users FK DELETE_RULE is ' . $fkRule . ' (expected SET NULL)';
         }
-        reportCheck('FAIL', 'Database Migrations (001-006)', implode('; ', $issues));
+        if ($catFkRule !== 'RESTRICT') {
+            $issues[] = 'complaints->categories FK DELETE_RULE is ' . $catFkRule . ' (expected RESTRICT; apply migration 007)';
+        }
+        reportCheck('FAIL', 'Database Migrations (001-007)', implode('; ', $issues));
     }
 
     // 7. Unsafe default admin password check (read-only in-memory verification, never prints hashes)
