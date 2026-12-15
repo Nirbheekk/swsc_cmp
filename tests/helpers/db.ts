@@ -6,6 +6,7 @@ import { execFileSync } from 'child_process';
 export const TEST_DB_NAME = process.env.SWSC_DB_NAME || 'swsc_cmp_test_db';
 export const DB_CONFIG = {
   host: process.env.SWSC_DB_HOST || 'localhost',
+  port: Number(process.env.SWSC_DB_PORT || 3306),
   user: process.env.SWSC_DB_USER || 'root',
   password: process.env.SWSC_DB_PASS || '',
   database: TEST_DB_NAME,
@@ -73,6 +74,7 @@ export async function getDbConnection(): Promise<Connection> {
 export async function resetAndSeedTestDatabase(): Promise<void> {
   const adminConn = await mysql.createConnection({
     host: DB_CONFIG.host,
+    port: DB_CONFIG.port,
     user: DB_CONFIG.user,
     password: DB_CONFIG.password,
     multipleStatements: true,

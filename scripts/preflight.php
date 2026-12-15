@@ -130,11 +130,11 @@ $dbConnected = false;
 $conn = null;
 try {
     require_once $projectRoot . '/includes/db.php';
-    $dbConnected = ($conn instanceof mysqli && $conn->ping());
+    $dbConnected = ($conn instanceof mysqli && $conn->query('SELECT 1') !== false);
     if ($dbConnected) {
-        reportCheck('PASS', 'Database Connectivity', 'Connected to DB "' . DB_NAME . '" (' . $conn->server_info . ')');
+        reportCheck('PASS', 'Database Connectivity', 'Connected to DB "' . DB_NAME . '" on port ' . DB_PORT . ' (' . $conn->server_info . ')');
     } else {
-        reportCheck('FAIL', 'Database Connectivity', 'Connection ping failed.');
+        reportCheck('FAIL', 'Database Connectivity', 'Database connectivity probe (SELECT 1) failed.');
     }
 } catch (\Throwable $e) {
     reportCheck('FAIL', 'Database Connectivity', 'Unable to connect (check SWSC_DB_* settings).');

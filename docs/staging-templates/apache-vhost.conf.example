@@ -34,6 +34,7 @@
 
     # Staging database (least-privilege runtime account ONLY: SELECT/INSERT/UPDATE/DELETE)
     SetEnv SWSC_DB_HOST               "<STAGING_DB_HOST>"
+    SetEnv SWSC_DB_PORT               "<STAGING_DB_PORT>"
     SetEnv SWSC_DB_NAME               "<STAGING_DB_NAME>"
     SetEnv SWSC_DB_USER               "<STAGING_RUNTIME_DB_USER>"
     SetEnv SWSC_DB_PASS               "<STRONG_RUNTIME_DB_PASSWORD>"

@@ -9,7 +9,7 @@ This guide covers **Local Development**, **Staging**, **Production Server Config
 The production ZIP (`dist/swsc_cmp-production-FINAL.zip`) deliberately omits secrets and runtime data. Configure these manually on the target host:
 
 1. **Environment variables** (preferred — set in Apache VirtualHost `SetEnv`, Nginx `fastcgi_param`, systemd unit, or container env):
-   - Database: `SWSC_DB_HOST`, `SWSC_DB_USER`, `SWSC_DB_PASS`, `SWSC_DB_NAME`
+   - Database: `SWSC_DB_HOST`, `SWSC_DB_PORT` (default `3306`), `SWSC_DB_USER`, `SWSC_DB_PASS`, `SWSC_DB_NAME`
    - Mail: `SWSC_MAIL_HOST`, `SWSC_MAIL_PORT`, `SWSC_MAIL_USERNAME`, `SWSC_MAIL_PASSWORD`, `SWSC_MAIL_ENCRYPTION` (`tls`/`ssl`), `SWSC_MAIL_FROM`, `SWSC_MAIL_FROM_NAME`, `SWSC_MAIL_MODE=smtp`, `SWSC_ADMIN_EMAILS`, `SWSC_BASE_URL`
    - Private attachment storage (MUST be outside public web root): `SWSC_UPLOAD_STORAGE_DIR` (e.g. `/var/lib/swsc_cmp/uploads` or `C:\swsc_cmp_storage\uploads`)
    - Timezone & session: `SWSC_TIMEZONE=Asia/Kathmandu`, `SWSC_SESSION_TIMEOUT=1800`, `SWSC_SESSION_COOKIE_SECURE=true`, `SWSC_SESSION_COOKIE_PATH=/` (or `/swsc_cmp/` for subdirectory deployments)
@@ -92,7 +92,7 @@ The production ZIP (`dist/swsc_cmp-production-FINAL.zip`) deliberately omits sec
 - `display_errors = Off`
 - `display_startup_errors = Off`
 - `log_errors = On`
-- `error_reporting = E_ALL & ~E_DEPRECATED & ~E_STRICT`
+- `error_reporting = E_ALL & ~E_DEPRECATED` (omit `E_STRICT`, deprecated in PHP 8.4+)
 - `expose_php = Off`
 - `session.use_strict_mode = 1`
 - `session.use_only_cookies = 1`
@@ -104,7 +104,8 @@ The production ZIP (`dist/swsc_cmp-production-FINAL.zip`) deliberately omits sec
 - `memory_limit = 128M`
 - `max_execution_time = 30`
 - `date.timezone = Asia/Kathmandu`
-- Extensions: `mysqli`, `fileinfo`, `openssl`, `mbstring`, `json`, `session`
+- Supported Runtime Stack (empirically verified): **PHP 8.5.13** (primary) or **PHP 8.6.0** (alternative), **MariaDB 11.8.10 LTS** (primary) or **MariaDB 11.4.14 LTS** (fallback). See [`INFRASTRUCTURE_COMPATIBILITY.md`](INFRASTRUCTURE_COMPATIBILITY.md) for full matrix and MariaDB 10.4 migration steps.
+- Extensions: `mysqli`, `fileinfo`, `openssl`, `mbstring`, `json`, `session`, `ctype`, `filter`, `standard`, `tokenizer` (`gd` and `PDO` not required)
 
 ### Apache (Root `/` or Subdirectory `/portal`)
 - Ensure `AllowOverride All` enforces `.htaccess` in root, `includes/`, `logs/`, `migrations/`, `mailer/`, `uploads/`, and `scripts/` (`Require all denied`). Because each protected directory ships its own `.htaccess`, subdirectory deployments (e.g., `/portal` or `/swsc_cmp`) stay protected regardless of mount path.

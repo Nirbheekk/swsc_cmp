@@ -51,8 +51,8 @@ function rrmdir(string $dir): void {
     @rmdir($dir);
 }
 
-$mysqlBin = 'C:\\xampp\\mysql\\bin\\mysql.exe';
-$dumpBin  = 'C:\\xampp\\mysql\\bin\\mysqldump.exe';
+$mysqlBin = getenv('SWSC_MYSQL_BIN') ?: 'C:\\xampp\\mysql\\bin\\mysql.exe';
+$dumpBin  = getenv('SWSC_MYSQLDUMP_BIN') ?: 'C:\\xampp\\mysql\\bin\\mysqldump.exe';
 if (!is_file($mysqlBin)) {
     $mysqlBin = 'mysql';
 }
@@ -81,7 +81,7 @@ try {
     mkdir($bakPriv, 0750, true);
     mkdir($dstPriv, 0750, true);
 
-    $adminConn = new mysqli(DB_HOST, DB_USER, DB_PASS);
+    $adminConn = new mysqli(DB_HOST, DB_USER, DB_PASS, '', DB_PORT);
     $adminConn->query("DROP DATABASE IF EXISTS `$srcDb`");
     $adminConn->query("DROP DATABASE IF EXISTS `$dstDb`");
     $adminConn->query("CREATE DATABASE `$srcDb` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
@@ -89,7 +89,7 @@ try {
 
     $schemaRaw = (string)file_get_contents(PROJECT_ROOT . '/database.sql');
     $schemaClean = preg_replace('/CREATE DATABASE IF NOT EXISTS swsc_cmp_db[\s\S]*?USE swsc_cmp_db;/', '', $schemaRaw);
-    $srcConn = new mysqli(DB_HOST, DB_USER, DB_PASS, $srcDb);
+    $srcConn = new mysqli(DB_HOST, DB_USER, DB_PASS, $srcDb, DB_PORT);
     $srcConn->set_charset('utf8mb4');
     $srcConn->multi_query((string)$schemaClean);
     while ($srcConn->more_results() && $srcConn->next_result()) {}
@@ -117,9 +117,9 @@ try {
     $hStmt->bind_param('i', $cid);
     $hStmt->execute();
 
-    // Backup DB with mysqldump
+    // Backup DB with mysqldump / mariadb-dump
     $dumpFile = $tmpBase . DIRECTORY_SEPARATOR . 'drill_backup.sql';
-    $dumpCmd = escapeshellarg($dumpBin) . ' -u ' . escapeshellarg(DB_USER)
+    $dumpCmd = escapeshellarg($dumpBin) . ' -h ' . escapeshellarg(DB_HOST) . ' -P ' . DB_PORT . ' -u ' . escapeshellarg(DB_USER)
         . (DB_PASS !== '' ? ' -p' . escapeshellarg(DB_PASS) : '')
         . ' --single-transaction --routines --triggers ' . escapeshellarg($srcDb)
         . ' > ' . escapeshellarg($dumpFile);
@@ -131,13 +131,13 @@ try {
     brAssert(copy($bakPriv . DIRECTORY_SEPARATOR . $attName, $dstPriv . DIRECTORY_SEPARATOR . $attName), 'Private attachment restored to fresh destination storage');
 
     // Restore SQL dump into brand-new destination DB
-    $restoreCmd = escapeshellarg($mysqlBin) . ' -u ' . escapeshellarg(DB_USER)
+    $restoreCmd = escapeshellarg($mysqlBin) . ' -h ' . escapeshellarg(DB_HOST) . ' -P ' . DB_PORT . ' -u ' . escapeshellarg(DB_USER)
         . (DB_PASS !== '' ? ' -p' . escapeshellarg(DB_PASS) : '')
         . ' ' . escapeshellarg($dstDb) . ' < ' . escapeshellarg($dumpFile);
     exec($restoreCmd, $resOut, $resExit);
     brAssert($resExit === 0, 'SQL backup restored cleanly into fresh disposable database');
 
-    $dstConn = new mysqli(DB_HOST, DB_USER, DB_PASS, $dstDb);
+    $dstConn = new mysqli(DB_HOST, DB_USER, DB_PASS, $dstDb, DB_PORT);
     $dstConn->set_charset('utf8mb4');
 
     // Verify table counts match identically
@@ -180,7 +180,7 @@ try {
 
     $adminConn->query("DROP DATABASE IF EXISTS `$migDb`");
     $adminConn->query("CREATE DATABASE `$migDb` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
-    $migConn = new mysqli(DB_HOST, DB_USER, DB_PASS, $migDb);
+    $migConn = new mysqli(DB_HOST, DB_USER, DB_PASS, $migDb, DB_PORT);
     $migConn->set_charset('utf8mb4');
     $migConn->multi_query((string)$schemaClean);
     while ($migConn->more_results() && $migConn->next_result()) {}
@@ -202,6 +202,8 @@ try {
             $args[] = '--dry-run';
         }
         $env = array_merge($_ENV, [
+            'SWSC_DB_HOST' => DB_HOST,
+            'SWSC_DB_PORT' => (string)DB_PORT,
             'SWSC_DB_NAME' => $migDb,
             'SWSC_UPLOAD_STORAGE_DIR' => $migPriv,
             'SWSC_MAIL_MODE' => 'log',

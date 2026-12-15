@@ -2,11 +2,11 @@
 
 ## 1. Summary
 
-- **Total Functional / Architectural / UI Bugs Discovered**: 19
-- **Total Functional / Architectural / UI Bugs Fixed**: 19
+- **Total Functional / Architectural / UI Bugs Discovered**: 21
+- **Total Functional / Architectural / UI Bugs Fixed**: 21
 - **Total Security & Privacy Issues Discovered**: 33 (14 Round-1 + 19 Round-2/3/Final remediations; see `docs/SECURITY_AUDIT.md`)
 - **Total Security & Privacy Issues Fixed**: 33
-- **PHP Syntax Errors**: 0 across all 38 PHP files (including runtime pages, privilege policy helper, mailer, CLI scripts, and PHP unit/drill tests)
+- **PHP Syntax Errors**: 0 across all 38 PHP files under PHP 8.0.30, PHP 8.5.13, and PHP 8.6.0
 
 ---
 
@@ -33,3 +33,5 @@
 | BUG-17 | Medium | `scripts/migrate_uploads_to_private.php` | Legacy upload migrator skipped existing destination filenames without SHA-256 verification and lacked collision allocation. | Added SHA-256 source/destination integrity verification, idempotent resume on matching SHA-256, and collision-safe random filename allocation without overwriting existing files or deleting originals. | `tests/unit/backup_restore_test.php` (27/27 PASS) |
 | BUG-18 | High | `includes/db.php`, `forgot_password.php`, `admin/users.php` | Stale `pending` password-reset claims could be replaced after 2 minutes even when SMTP delivery was uncertain; timeouts/connection drops were treated identically to definite rejections. | Removed 2-minute replacement rule so unexpired `pending`/`sent` tokens are never automatically overwritten; added conservative `classifySmtpFailure()` + `sendEmailDetailed()` + explicit audited admin manual invalidation action (`admin_force_invalidate_reset`). | `tests/unit/security_unit_tests.php` (55/55 PASS) + `tests/auth/password-reset.spec.ts` (55/55 Playwright PASS) |
 | BUG-19 | High | `scripts/preflight.php`, `includes/db_privilege_policy.php` | Preflight only checked `ALL PRIVILEGES ON *.*` / `SUPER` and could miss individual excessive global or DB-level grants or fail to report unverified grant inspections clearly. | Built full MySQL 8 & MariaDB 10.4+ `SHOW GRANTS` parser and dual-policy (`runtime` vs `migration`) evaluator reporting `[FAIL]` on any excessive/missing/unrecognized grant and `[NOT VERIFIED]` (never `PASS`) with manual DBA SQL when inspection fails. | `tests/unit/preflight_privilege_tests.php` (30/30 PASS incl. live disposable MariaDB accounts) |
+| BUG-20 | Medium | `admin/export.php`, `scripts/preflight.php`, `docs/staging-templates/php-production.ini.example` | PHP 8.4/8.5/8.6 deprecations caught by static + live runtime E2E testing: `fputcsv()` omitted explicit `$escape` parameter (emitting `E_DEPRECATED` on CSV export), `mysqli::ping()` deprecated in PHP 8.4+, and `E_STRICT` deprecated in PHP 8.4+. | Updated `fputcsv()` to pass explicit `',', '"', ''` (RFC 4180), replaced `$conn->ping()` with `$conn->query('SELECT 1')`, removed `E_STRICT` from recommended `php.ini`. | Verified 0 warnings/deprecations across 55 Playwright E2E + CSV retest + 38-file strict `E_ALL` lint on PHP 8.5.13 & PHP 8.6.0 |
+| BUG-21 | Low-Medium | `includes/db.php`, `playwright.config.ts`, `tests/helpers/db.ts`, `tests/unit/*.php` | Hardcoded default MySQL/MariaDB port prevented connecting to non-default managed or side-by-side DB ports via environment variables. | Added backward-compatible `SWSC_DB_PORT` (`DB_PORT`, default `3306`) across runtime and test harness. | Verified against isolated MariaDB 11.8.10 (port 3318) & 11.4.14 (port 3314) |

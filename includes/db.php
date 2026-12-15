@@ -27,6 +27,10 @@ if (!defined('DB_PASS')) {
 if (!defined('DB_NAME')) {
     define('DB_NAME', getenv('SWSC_DB_NAME') !== false ? (string)getenv('SWSC_DB_NAME') : 'swsc_cmp_db');
 }
+if (!defined('DB_PORT')) {
+    $rawPort = getenv('SWSC_DB_PORT');
+    define('DB_PORT', ($rawPort !== false && ctype_digit((string)$rawPort) && (int)$rawPort > 0) ? (int)$rawPort : 3306);
+}
 
 // Load local mail configuration safely (falls back to placeholder template on fresh installs)
 if (is_file(__DIR__ . '/mail_config.php')) {
@@ -179,7 +183,7 @@ if (PHP_SAPI !== 'cli') {
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 
 try {
-    $conn = new mysqli(DB_HOST, DB_USER, DB_PASS, DB_NAME);
+    $conn = new mysqli(DB_HOST, DB_USER, DB_PASS, DB_NAME, DB_PORT);
     $conn->set_charset('utf8mb4');
 } catch (\mysqli_sql_exception $e) {
     logAppError('DB_CONNECT', $e->getMessage());

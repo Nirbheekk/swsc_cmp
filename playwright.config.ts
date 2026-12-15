@@ -71,6 +71,7 @@ export default defineConfig({
     env: {
       ...process.env,
       SWSC_DB_HOST: process.env.SWSC_DB_HOST || 'localhost',
+      SWSC_DB_PORT: process.env.SWSC_DB_PORT || '3306',
       SWSC_DB_USER: process.env.SWSC_DB_USER || 'root',
       SWSC_DB_PASS: process.env.SWSC_DB_PASS || '',
       SWSC_DB_NAME: process.env.SWSC_DB_NAME || 'swsc_cmp_test_db',

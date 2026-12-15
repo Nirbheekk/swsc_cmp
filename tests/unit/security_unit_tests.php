@@ -74,7 +74,7 @@ assertTrue(isLoginRateLimited($conn, 'brandnew@test.swsc.local', $testIp) === tr
 $conn->query("DELETE FROM login_attempts WHERE ip_address = '198.51.100.77'");
 
 // 6. Fail-closed behavior on DB errors for ALL rate limiters
-$brokenConn = new mysqli(DB_HOST, DB_USER, DB_PASS, DB_NAME);
+$brokenConn = new mysqli(DB_HOST, DB_USER, DB_PASS, DB_NAME, DB_PORT);
 $brokenConn->close();
 
 $threwLoginCheck = false;
@@ -124,13 +124,14 @@ $insRace->execute();
 $raceUid = (int)$insRace->insert_id;
 
 $workerScript = sprintf(
-    'putenv("SWSC_DB_NAME=%s"); require %s; ' .
+    'putenv("SWSC_DB_NAME=%s"); putenv("SWSC_DB_PORT=%d"); require %s; ' .
     '$h = hashPassword("RaceNewPass9"); $uid = %d; $th = %s; ' .
     '$conn->begin_transaction(); ' .
     '$u = $conn->prepare("UPDATE users SET password = ?, reset_token = NULL, reset_expires = NULL, session_version = session_version + 1 WHERE user_id = ? AND reset_token = ? AND reset_expires > NOW() AND is_active = 1"); ' .
     '$u->bind_param("sis", $h, $uid, $th); $u->execute(); $aff = $u->affected_rows; ' .
     'if ($aff === 1) { $conn->commit(); } else { $conn->rollback(); } echo "AFFECTED=" . $aff;',
     DB_NAME,
+    DB_PORT,
     var_export(realpath(__DIR__ . '/../../includes/db.php'), true),
     $raceUid,
     var_export($raceTokenHash, true)
@@ -199,7 +200,7 @@ $insInv->execute();
 $invRaceId = (int)$insInv->insert_id;
 
 $invWorkerScript = sprintf(
-    'putenv("SWSC_DB_NAME=%s"); require %s; ' .
+    'putenv("SWSC_DB_NAME=%s"); putenv("SWSC_DB_PORT=%d"); require %s; ' .
     '$invId = %d; $th = %s; $pw = hashPassword("InvRacePass9"); ' .
     '$conn->begin_transaction(); ' .
     'try { ' .
@@ -214,6 +215,7 @@ $invWorkerScript = sprintf(
     '  $conn->commit(); echo "WIN=1"; ' .
     '} catch (\Throwable $e) { $conn->rollback(); echo "WIN=0"; }',
     DB_NAME,
+    DB_PORT,
     var_export(realpath(__DIR__ . '/../../includes/db.php'), true),
     $invRaceId,
     var_export($invHash, true)
@@ -307,7 +309,7 @@ assertTrue($expOut['status'] === 'sent' && $capturedRaw2 !== '' && $capturedRaw2
 // 11d. Email delivery success followed by DB state update failure -> sent_state_unconfirmed (never false 'sent')
 //      AND a second request afterward MUST preserve the original token (even after >2 minutes!)
 $conn->query("UPDATE users SET reset_token = NULL, reset_expires = NULL, reset_email_sent = 0, reset_delivery_state = 'none', reset_requested_at = NULL WHERE user_id = $smUid");
-$closedPostConn = new mysqli(DB_HOST, DB_USER, DB_PASS, DB_NAME);
+$closedPostConn = new mysqli(DB_HOST, DB_USER, DB_PASS, DB_NAME, DB_PORT);
 $closedPostConn->close();
 $unconfRaw = '';
 $unconfOut = issuePasswordResetWithDeliveryState($conn, $smUid, $smEmail, 'State Machine User', false, function (string $e, string $n, string $tok) use (&$unconfRaw): array {
@@ -394,10 +396,11 @@ assertTrue($mismatchOutcome === 'sent_state_unconfirmed', 'Post-SMTP finalize wi
 // 11f. Parallel two-OS-process public reset request race -> exactly 1 'sent' and 1 'already_active'
 $conn->query("UPDATE users SET reset_token = NULL, reset_expires = NULL, reset_email_sent = 0, reset_delivery_state = 'none', reset_requested_at = NULL WHERE user_id = $smUid");
 $pubRaceScript = sprintf(
-    'putenv("SWSC_DB_NAME=%s"); putenv("SWSC_MAIL_MODE=log"); require %s; ' .
+    'putenv("SWSC_DB_NAME=%s"); putenv("SWSC_DB_PORT=%d"); putenv("SWSC_MAIL_MODE=log"); require %s; ' .
     '$res = issuePasswordResetWithDeliveryState($conn, %d, %s, "State Machine User", false, function (): bool { usleep(150000); return true; }); ' .
     'echo "STATUS=" . $res["status"];',
     DB_NAME,
+    DB_PORT,
     var_export(realpath(__DIR__ . '/../../includes/db.php'), true),
     $smUid,
     var_export($smEmail, true)
@@ -425,10 +428,11 @@ assertTrue($pubStatuses === ['already_active', 'sent'], 'Two parallel public res
 // 11g. Parallel two-OS-process admin reset request race -> exactly 1 'sent', 1 'already_active', session_version +1 once
 $conn->query("UPDATE users SET reset_token = NULL, reset_expires = NULL, reset_email_sent = 0, reset_delivery_state = 'none', reset_requested_at = NULL, session_version = 10 WHERE user_id = $smUid");
 $admRaceScript = sprintf(
-    'putenv("SWSC_DB_NAME=%s"); putenv("SWSC_MAIL_MODE=log"); require %s; ' .
+    'putenv("SWSC_DB_NAME=%s"); putenv("SWSC_DB_PORT=%d"); putenv("SWSC_MAIL_MODE=log"); require %s; ' .
     '$res = issuePasswordResetWithDeliveryState($conn, %d, %s, "State Machine User", true, function (): bool { usleep(150000); return true; }); ' .
     'echo "STATUS=" . $res["status"];',
     DB_NAME,
+    DB_PORT,
     var_export(realpath(__DIR__ . '/../../includes/db.php'), true),
     $smUid,
     var_export($smEmail, true)

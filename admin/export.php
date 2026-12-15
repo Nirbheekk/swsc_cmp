@@ -49,11 +49,11 @@ fputcsv($out, [
     'Internal Admin Remarks',
     'Public Resolution Message',
     'Resolved At',
-]);
+], ',', '"', '');
 
 while ($row = $result->fetch_assoc()) {
     $safeRow = array_map('sanitizeCsvCell', array_values($row));
-    fputcsv($out, $safeRow);
+    fputcsv($out, $safeRow, ',', '"', '');
 }
 
 fclose($out);

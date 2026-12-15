@@ -216,7 +216,7 @@ $uDbDdl   = 'swsc_dd_' . $suffix;
 $uMig     = 'swsc_mg_' . $suffix;
 $tmpPass  = 'TmpPrivTest!' . bin2hex(random_bytes(6));
 
-$adminConn = new mysqli(DB_HOST, DB_USER, DB_PASS);
+$adminConn = new mysqli(DB_HOST, DB_USER, DB_PASS, '', DB_PORT);
 try {
     $adminConn->query("DROP DATABASE IF EXISTS `$privDb`");
     $adminConn->query("CREATE DATABASE `$privDb` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
@@ -242,25 +242,25 @@ try {
     $adminConn->query('FLUSH PRIVILEGES');
 
     // Test live connection 1: Valid runtime account -> PASS on runtime policy
-    $cRt = new mysqli(DB_HOST, $uRuntime, $tmpPass, $privDb);
+    $cRt = new mysqli(DB_HOST, $uRuntime, $tmpPass, $privDb, DB_PORT);
     $liveRt = inspectDatabasePrivileges($cRt, $privDb, 'runtime');
     pAssert($liveRt['status'] === 'PASS' && $liveRt['engine'] === 'MariaDB', 'Live MariaDB disposable least-privilege runtime account -> PASS');
     $cRt->close();
 
     // Test live connection 2: Global SELECT account -> FAIL on runtime policy
-    $cGs = new mysqli(DB_HOST, $uGlobSel, $tmpPass, $privDb);
+    $cGs = new mysqli(DB_HOST, $uGlobSel, $tmpPass, $privDb, DB_PORT);
     $liveGs = inspectDatabasePrivileges($cGs, $privDb, 'runtime');
     pAssert($liveGs['status'] === 'FAIL', 'Live MariaDB disposable global-SELECT account -> FAIL');
     $cGs->close();
 
     // Test live connection 3: DB-level ALTER/DROP account -> FAIL on runtime policy
-    $cDd = new mysqli(DB_HOST, $uDbDdl, $tmpPass, $privDb);
+    $cDd = new mysqli(DB_HOST, $uDbDdl, $tmpPass, $privDb, DB_PORT);
     $liveDd = inspectDatabasePrivileges($cDd, $privDb, 'runtime');
     pAssert($liveDd['status'] === 'FAIL', 'Live MariaDB disposable DB-level ALTER/DROP account -> FAIL on runtime policy');
     $cDd->close();
 
     // Test live connection 4: DB-scoped migration account -> PASS on migration policy, FAIL on runtime policy
-    $cMg = new mysqli(DB_HOST, $uMig, $tmpPass, $privDb);
+    $cMg = new mysqli(DB_HOST, $uMig, $tmpPass, $privDb, DB_PORT);
     $liveMgAsMig = inspectDatabasePrivileges($cMg, $privDb, 'migration');
     $liveMgAsRt  = inspectDatabasePrivileges($cMg, $privDb, 'runtime');
     pAssert($liveMgAsMig['status'] === 'PASS', 'Live MariaDB disposable migration account -> PASS on migration policy');

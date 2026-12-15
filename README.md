@@ -6,8 +6,8 @@ A web-based complaint management portal for **Southwestern State College, Kathma
 
 ## 1. Technology Stack
 
-- **Backend**: PHP 8 (strictly typed helpers, MySQLi prepared statements)
-- **Database**: MySQL / MariaDB (InnoDB, `utf8mb4`)
+- **Backend**: PHP 8.5 LTS target (tested on PHP 8.5.13 & PHP 8.6.0; backward-compatible with PHP 8.0+)
+- **Database**: MariaDB 11.8 LTS primary / MariaDB 11.4 LTS fallback (InnoDB, `utf8mb4`, MySQLi prepared statements)
 - **Frontend**: HTML5, CSS3, Bootstrap 5.3, Bootstrap Icons 1.10
 - **Email**: PHPMailer 6.9 (SMTP with TLS/SSL + test log transport)
 - **Web Server**: Apache (XAMPP) with hardened `.htaccess` rules
@@ -17,8 +17,9 @@ A web-based complaint management portal for **Southwestern State College, Kathma
 
 ## 2. Requirements
 
-- XAMPP (Apache 2.4+, PHP 8.0+, MariaDB 10.4+ / MySQL 8+)
-- PHP extensions: `mysqli`, `fileinfo`, `openssl`, `mbstring`, `json`, `session` (plus built-in `getimagesize()`)
+- **Staging / Production**: PHP **8.5.13** (primary) or PHP **8.6.0** (verified alternative), MariaDB **11.8.10 LTS** (primary) or MariaDB **11.4.14 LTS** (fallback), Apache 2.4+ or Nginx + PHP-FPM
+- **Local Legacy Dev**: XAMPP (Apache 2.4+, PHP 8.0+, MariaDB 10.4+ — local dev only, EOL for production)
+- PHP extensions: `mysqli`, `fileinfo`, `openssl`, `mbstring`, `json`, `session`, `ctype`, `filter`, `standard` (`getimagesize()`), `tokenizer` (`gd` and `PDO` are **not** required)
 - Node.js 18+ and npm (for Playwright automated tests)
 - An SMTP account (e.g., Gmail with 2-Step Verification and an App Password) for production email delivery
 
@@ -110,8 +111,9 @@ All database, mail, timezone, and session settings can be configured via environ
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `SWSC_DB_HOST` | `localhost` | MySQL hostname |
-| `SWSC_DB_USER` | `root` | MySQL username |
+| `SWSC_DB_HOST` | `localhost` | MySQL/MariaDB hostname |
+| `SWSC_DB_PORT` | `3306` | MySQL/MariaDB port |
+| `SWSC_DB_USER` | `root` | MySQL/MariaDB username (use least-privilege runtime user in staging/prod) |
 | `SWSC_DB_PASS` | *(empty)* | MySQL password |
 | `SWSC_DB_NAME` | `swsc_cmp_db` | Database name |
 | `SWSC_TIMEZONE` | `Asia/Kathmandu` | PHP timezone |
@@ -247,6 +249,8 @@ See [`docs/DEPLOYMENT_CHECKLIST.md`](docs/DEPLOYMENT_CHECKLIST.md) for the compl
 - [`docs/DATABASE_AUDIT.md`](docs/DATABASE_AUDIT.md) — Schema review, migrations, and query optimizations
 - [`docs/PLAYWRIGHT_TEST_REPORT.md`](docs/PLAYWRIGHT_TEST_REPORT.md) — Automated test execution report and screenshots
 - [`docs/DEPLOYMENT_CHECKLIST.md`](docs/DEPLOYMENT_CHECKLIST.md) — Production go-live checklist
+- [`docs/INFRASTRUCTURE_COMPATIBILITY.md`](docs/INFRASTRUCTURE_COMPATIBILITY.md) — Verified PHP 8.5/8.6 & MariaDB 11.8/11.4 LTS compatibility matrix and MariaDB 10.4 migration plan
+- [`docs/staging-templates/STAGING_RUNBOOK.md`](docs/staging-templates/STAGING_RUNBOOK.md) — Staging deployment runbook and safe configuration templates
 
 ---
 
