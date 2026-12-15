@@ -49,6 +49,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                             logSecurityEvent('PASSWORD_RESET_SKIPPED_ACTIVE', 'user_id=' . $uid . ' state=' . (string)($outcome['reason'] ?? 'active'));
                         } elseif ($outcome['status'] === 'mail_failed') {
                             logSecurityEvent('PASSWORD_RESET_MAIL_FAILED', 'user_id=' . $uid);
+                        } elseif ($outcome['status'] === 'delivery_uncertain') {
+                            logSecurityEvent('PASSWORD_RESET_DELIVERY_UNCERTAIN', 'user_id=' . $uid . ' reason=' . (string)($outcome['reason'] ?? 'uncertain'));
                         } elseif ($outcome['status'] === 'sent_state_unconfirmed') {
                             logSecurityEvent('PASSWORD_RESET_STATE_UNCONFIRMED', 'user_id=' . $uid);
                         } elseif ($outcome['status'] === 'claim_failed') {

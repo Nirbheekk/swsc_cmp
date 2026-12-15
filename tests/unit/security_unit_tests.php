@@ -305,13 +305,87 @@ $expOut = issuePasswordResetWithDeliveryState($conn, $smUid, $smEmail, 'State Ma
 assertTrue($expOut['status'] === 'sent' && $capturedRaw2 !== '' && $capturedRaw2 !== $capturedRaw1, 'Expired delivered token is cleanly replaced with a fresh token');
 
 // 11d. Email delivery success followed by DB state update failure -> sent_state_unconfirmed (never false 'sent')
+//      AND a second request afterward MUST preserve the original token (even after >2 minutes!)
 $conn->query("UPDATE users SET reset_token = NULL, reset_expires = NULL, reset_email_sent = 0, reset_delivery_state = 'none', reset_requested_at = NULL WHERE user_id = $smUid");
 $closedPostConn = new mysqli(DB_HOST, DB_USER, DB_PASS, DB_NAME);
 $closedPostConn->close();
-$unconfOut = issuePasswordResetWithDeliveryState($conn, $smUid, $smEmail, 'State Machine User', false, fn(): bool => true, $closedPostConn);
+$unconfRaw = '';
+$unconfOut = issuePasswordResetWithDeliveryState($conn, $smUid, $smEmail, 'State Machine User', false, function (string $e, string $n, string $tok) use (&$unconfRaw): array {
+    $unconfRaw = $tok;
+    return ['outcome' => 'accepted', 'reason' => null];
+}, $closedPostConn);
 assertTrue($unconfOut['status'] === 'sent_state_unconfirmed', 'Post-SMTP DB failure returns sent_state_unconfirmed instead of false sent');
 $rowUnconf = $conn->query("SELECT reset_token, reset_delivery_state FROM users WHERE user_id = $smUid")->fetch_assoc();
-assertTrue($rowUnconf['reset_token'] !== null && $rowUnconf['reset_delivery_state'] === 'pending', 'Post-SMTP DB failure preserves delivered reset_token without claiming state=sent');
+assertTrue($rowUnconf['reset_token'] === hashResetToken($unconfRaw) && $rowUnconf['reset_delivery_state'] === 'pending', 'Post-SMTP DB failure preserves delivered reset_token without claiming state=sent');
+
+// Second request right after failed finalization preserves original token
+$afterUnconfCalls = 0;
+$afterUnconfOut = issuePasswordResetWithDeliveryState($conn, $smUid, $smEmail, 'State Machine User', false, function () use (&$afterUnconfCalls): array {
+    $afterUnconfCalls++;
+    return ['outcome' => 'accepted', 'reason' => null];
+});
+assertTrue($afterUnconfOut['status'] === 'already_active' && $afterUnconfCalls === 0, 'Second request after failed DB finalization preserves original token with 0 mailer calls');
+
+// Exact regression test: pending older than 2 minutes (e.g. 10 min old) MUST STILL be preserved while unexpired!
+$conn->query("UPDATE users SET reset_requested_at = DATE_SUB(NOW(), INTERVAL 10 MINUTE) WHERE user_id = $smUid");
+$stale2mCalls = 0;
+$stale2mOut = issuePasswordResetWithDeliveryState($conn, $smUid, $smEmail, 'State Machine User', false, function () use (&$stale2mCalls): array {
+    $stale2mCalls++;
+    return ['outcome' => 'accepted', 'reason' => null];
+});
+$rowAfter2m = $conn->query("SELECT reset_token FROM users WHERE user_id = $smUid")->fetch_assoc();
+assertTrue($stale2mOut['status'] === 'already_active' && $stale2mCalls === 0 && $rowAfter2m['reset_token'] === hashResetToken($unconfRaw), 'Regression: pending token older than 2 minutes (unexpired) is NEVER replaced');
+
+// Pending requested >1 hour ago but STILL unexpired (reset_expires > NOW()) MUST STILL be preserved!
+$conn->query("UPDATE users SET reset_requested_at = DATE_SUB(NOW(), INTERVAL 75 MINUTE), reset_expires = DATE_ADD(NOW(), INTERVAL 15 MINUTE) WHERE user_id = $smUid");
+$stale1hCalls = 0;
+$stale1hOut = issuePasswordResetWithDeliveryState($conn, $smUid, $smEmail, 'State Machine User', false, function () use (&$stale1hCalls): array {
+    $stale1hCalls++;
+    return ['outcome' => 'accepted', 'reason' => null];
+});
+$rowAfter1h = $conn->query("SELECT reset_token FROM users WHERE user_id = $smUid")->fetch_assoc();
+assertTrue($stale1hOut['status'] === 'already_active' && $stale1hCalls === 0 && $rowAfter1h['reset_token'] === hashResetToken($unconfRaw), 'Pending token with reset_requested_at > 1 hour ago (still unexpired) is preserved');
+
+// Expired pending token CAN be replaced cleanly
+$conn->query("UPDATE users SET reset_expires = DATE_SUB(NOW(), INTERVAL 2 MINUTE) WHERE user_id = $smUid");
+$expPendingRaw = '';
+$expPendingOut = issuePasswordResetWithDeliveryState($conn, $smUid, $smEmail, 'State Machine User', false, function (string $e, string $n, string $tok) use (&$expPendingRaw): array {
+    $expPendingRaw = $tok;
+    return ['outcome' => 'accepted', 'reason' => null];
+});
+assertTrue($expPendingOut['status'] === 'sent' && $expPendingRaw !== '' && $expPendingRaw !== $unconfRaw, 'Expired pending token is cleanly replaced');
+
+// 11e-2. SMTP outcome classification tests (definite rejection vs timeout vs post-DATA drop)
+assertTrue(classifySmtpFailure('SMTP Error: Could not authenticate.', false, 535) === 'definite_failure', 'SMTP auth failure (535) classified as definite_failure');
+assertTrue(classifySmtpFailure('SMTP Error: The following recipients failed: bad@example.com', false, 550) === 'definite_failure', 'SMTP recipient rejection (550) classified as definite_failure');
+assertTrue(classifySmtpFailure('SMTP connect() failed: Connection refused', false, 0) === 'definite_failure', 'SMTP connection refused before connect classified as definite_failure');
+assertTrue(classifySmtpFailure('SMTP Error: Data not accepted', true, 554) === 'definite_failure', 'Explicit 554 rejection at DATA stage classified as definite_failure');
+assertTrue(classifySmtpFailure('SMTP read timed out after 10 seconds', false, 0) === 'uncertain', 'SMTP timeout classified conservatively as uncertain');
+assertTrue(classifySmtpFailure('Connection reset by peer during DATA reply', true, 0) === 'uncertain', 'Connection interruption after transmission classified conservatively as uncertain');
+assertTrue(classifySmtpFailure('SMTP Error: Data not accepted (no server code)', true, 0) === 'uncertain', 'Post-DATA failure with no 4xx/5xx server code classified conservatively as uncertain');
+
+// 11e-3. Uncertain SMTP delivery preserves unexpired pending token; admin retry does NOT overwrite it;
+//        explicit audited adminForceInvalidateUncertainReset() clears it safely
+$conn->query("UPDATE users SET reset_token = NULL, reset_expires = NULL, reset_email_sent = 0, reset_delivery_state = 'none', reset_requested_at = NULL WHERE user_id = $smUid");
+$uncertainRaw = '';
+$uncOut = issuePasswordResetWithDeliveryState($conn, $smUid, $smEmail, 'State Machine User', true, function (string $e, string $n, string $tok) use (&$uncertainRaw): array {
+    $uncertainRaw = $tok;
+    return ['outcome' => 'uncertain', 'reason' => 'smtp_timeout'];
+});
+assertTrue($uncOut['status'] === 'delivery_uncertain', 'Uncertain SMTP outcome returns delivery_uncertain');
+$rowUnc = $conn->query("SELECT reset_token, reset_email_sent, reset_delivery_state FROM users WHERE user_id = $smUid")->fetch_assoc();
+assertTrue($rowUnc['reset_token'] === hashResetToken($uncertainRaw) && (int)$rowUnc['reset_email_sent'] === 0 && $rowUnc['reset_delivery_state'] === 'pending', 'Uncertain SMTP delivery preserves token and pending state without marking sent');
+
+$admRetryCalls = 0;
+$admRetryOut = issuePasswordResetWithDeliveryState($conn, $smUid, $smEmail, 'State Machine User', true, function () use (&$admRetryCalls): array {
+    $admRetryCalls++;
+    return ['outcome' => 'accepted', 'reason' => null];
+});
+assertTrue($admRetryOut['status'] === 'already_active' && $admRetryCalls === 0, 'Admin retry during uncertain delivery preserves existing token with 0 mailer calls');
+
+$clearedManual = adminForceInvalidateUncertainReset($conn, $smUid, 1);
+$rowAfterManual = $conn->query("SELECT reset_token, reset_delivery_state FROM users WHERE user_id = $smUid")->fetch_assoc();
+assertTrue($clearedManual && $rowAfterManual['reset_token'] === null && $rowAfterManual['reset_delivery_state'] === 'none', 'Explicit audited admin manual invalidation clears uncertain pending token cleanly');
 
 // 11e. finalizePasswordResetDeliveryState with mismatched token (affected_rows === 0) returns sent_state_unconfirmed
 $mismatchOutcome = finalizePasswordResetDeliveryState($conn, $smUid, str_repeat('0', 64), true);

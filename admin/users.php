@@ -6,8 +6,9 @@ $pageTitle = 'Manage Users & Teacher Invitations';
 $success = $_SESSION['admin_users_success'] ?? null;
 $warning = $_SESSION['admin_users_warning'] ?? null;
 $retryUserId = isset($_SESSION['admin_reset_retry_user_id']) ? (int)$_SESSION['admin_reset_retry_user_id'] : null;
+$uncertainUserId = isset($_SESSION['admin_reset_uncertain_user_id']) ? (int)$_SESSION['admin_reset_uncertain_user_id'] : null;
 $error = $_SESSION['admin_users_error'] ?? null;
-unset($_SESSION['admin_users_success'], $_SESSION['admin_users_warning'], $_SESSION['admin_reset_retry_user_id'], $_SESSION['admin_users_error']);
+unset($_SESSION['admin_users_success'], $_SESSION['admin_users_warning'], $_SESSION['admin_reset_retry_user_id'], $_SESSION['admin_reset_uncertain_user_id'], $_SESSION['admin_users_error']);
 
 $adminId = (int)$_SESSION['user_id'];
 
@@ -102,11 +103,22 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                     logSecurityEvent('ADMIN_FORCE_PASSWORD_RESET', 'admin_id=' . $adminId . ' target_user_id=' . $targetId . ' mail_sent=yes');
                     $_SESSION['admin_users_success'] = 'Active sessions invalidated and password reset link sent to ' . (string)$target['email'] . '.';
                 } elseif ($outcome['status'] === 'already_active') {
-                    logSecurityEvent('ADMIN_FORCE_PASSWORD_RESET_SKIPPED_ACTIVE', 'admin_id=' . $adminId . ' target_user_id=' . $targetId . ' state=' . (string)($outcome['reason'] ?? 'active'));
-                    $_SESSION['admin_users_warning'] = 'An active password reset link was already delivered (or is currently being sent) to ' . (string)$target['email'] . ' and is still valid. No new token was generated so the existing link remains usable.';
+                    $activeReason = (string)($outcome['reason'] ?? 'active');
+                    logSecurityEvent('ADMIN_FORCE_PASSWORD_RESET_SKIPPED_ACTIVE', 'admin_id=' . $adminId . ' target_user_id=' . $targetId . ' state=' . $activeReason);
+                    if ($activeReason === 'pending') {
+                        $_SESSION['admin_users_warning'] = 'An unexpired password reset request for ' . (string)$target['email'] . ' is currently pending with uncertain delivery confirmation. No new token was generated so any already-delivered link remains usable. Wait for expiration, or clear it manually only after confirming the user did not receive the email.';
+                        $_SESSION['admin_reset_uncertain_user_id'] = $targetId;
+                    } else {
+                        $_SESSION['admin_users_warning'] = 'An active password reset link was already delivered to ' . (string)$target['email'] . ' and is still valid. No new token was generated so the existing link remains usable.';
+                    }
+                } elseif ($outcome['status'] === 'delivery_uncertain') {
+                    logSecurityEvent('ADMIN_FORCE_PASSWORD_RESET_UNCERTAIN', 'admin_id=' . $adminId . ' target_user_id=' . $targetId . ' reason=' . (string)($outcome['reason'] ?? 'uncertain'));
+                    $_SESSION['admin_users_warning'] = 'Active sessions for ' . (string)$target['email'] . ' were invalidated, but SMTP delivery confirmation was uncertain (the mail server may still have accepted the message). The unexpired token has been preserved so any delivered link remains usable. Wait for expiration or clear it manually only after confirming the user did not receive the email.';
+                    $_SESSION['admin_reset_uncertain_user_id'] = $targetId;
                 } elseif ($outcome['status'] === 'sent_state_unconfirmed') {
                     logSecurityEvent('ADMIN_FORCE_PASSWORD_RESET_STATE_UNCONFIRMED', 'admin_id=' . $adminId . ' target_user_id=' . $targetId);
-                    $_SESSION['admin_users_warning'] = 'Active sessions for ' . (string)$target['email'] . ' were invalidated and the reset email was accepted by the mail server, but the delivery status could not be recorded in the database. Avoid resending immediately unless the user does not receive the link.';
+                    $_SESSION['admin_users_warning'] = 'Active sessions for ' . (string)$target['email'] . ' were invalidated and the reset email was accepted by the mail server, but the delivery status could not be recorded in the database. The token has been preserved; clear it manually only after confirming the user did not receive the link.';
+                    $_SESSION['admin_reset_uncertain_user_id'] = $targetId;
                 } elseif ($outcome['status'] === 'mail_failed') {
                     logAppError('ADMIN_RESET_MAIL_FAILED', 'Password reset email delivery failed for target_user_id=' . $targetId);
                     logSecurityEvent('ADMIN_FORCE_PASSWORD_RESET', 'admin_id=' . $adminId . ' target_user_id=' . $targetId . ' mail_sent=no');
@@ -116,6 +128,19 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                     logAppError('ADMIN_RESET_CLAIM_FAILED', 'Unable to claim password reset state for target_user_id=' . $targetId);
                     $_SESSION['admin_users_error'] = 'Unable to initiate password reset for this user right now. Please try again.';
                 }
+            }
+        }
+        safeRedirect('users.php');
+    } elseif ($action === 'admin_force_invalidate_reset') {
+        $targetId = (int)($_POST['target_user_id'] ?? 0);
+        $confirmed = ((string)($_POST['confirm_invalidate_uncertain'] ?? '') === '1');
+        if ($targetId <= 0 || $targetId === $adminId || !$confirmed) {
+            $_SESSION['admin_users_error'] = 'Explicit confirmation is required to invalidate an uncertain pending password reset.';
+        } else {
+            if (adminForceInvalidateUncertainReset($conn, $targetId, $adminId)) {
+                $_SESSION['admin_users_warning'] = 'Pending uncertain reset token for user #' . $targetId . ' was manually invalidated. Any previously emailed link for that request will no longer work; you may now issue a fresh reset link.';
+            } else {
+                $_SESSION['admin_users_error'] = 'No active uncertain pending password reset was found for the selected user.';
             }
         }
         safeRedirect('users.php');
@@ -188,6 +213,17 @@ include __DIR__ . '/../includes/header.php';
         <input type="hidden" name="target_user_id" value="<?php echo $retryUserId; ?>">
         <button type="submit" class="btn btn-sm btn-warning" data-testid="admin-reset-retry-btn">
           <i class="bi bi-arrow-repeat"></i> Retry Sending Reset Email
+        </button>
+      </form>
+    <?php endif; ?>
+    <?php if ($uncertainUserId !== null && $uncertainUserId > 0): ?>
+      <form method="POST" class="m-0" data-confirm="WARNING: Invalidating this uncertain pending reset token will permanently invalidate any reset email the user may already have received. Continue ONLY if you have confirmed the user did not receive the link.">
+        <?php echo csrfField(); ?>
+        <input type="hidden" name="action" value="admin_force_invalidate_reset">
+        <input type="hidden" name="target_user_id" value="<?php echo $uncertainUserId; ?>">
+        <input type="hidden" name="confirm_invalidate_uncertain" value="1">
+        <button type="submit" class="btn btn-sm btn-outline-danger" data-testid="admin-force-invalidate-reset-btn">
+          <i class="bi bi-x-octagon"></i> Manually Invalidate Uncertain Reset
         </button>
       </form>
     <?php endif; ?>

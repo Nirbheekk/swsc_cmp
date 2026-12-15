@@ -134,3 +134,22 @@ All changes were implemented in two forward-only, idempotent migration scripts a
   - Reduced dashboard KPI queries from 3–4 full scans to 1 single conditional aggregation query (`SUM(status = ...)`).
   - Added server-side pagination (`LIMIT ? OFFSET ?`) to `admin/complaints.php` (20/page), `student/view.php` (15/page), and `teacher/view.php` (15/page).
   - Centralized shared filter SQL generation in `buildComplaintFilters()` used identically by `admin/complaints.php` and `admin/export.php`.
+
+---
+
+## 4. Runtime vs. Migration Database Account Separation
+
+The PHP application runtime account must **never** receive global administrative privileges or schema-modifying DDL permissions:
+
+| Account Role | Scope | Allowed Privileges | Verification Policy |
+|---|---|---|---|
+| **Runtime (`swsc_app`)** | `` `swsc_cmp_db`.* `` only (+ global `USAGE`) | `SELECT, INSERT, UPDATE, DELETE` | `php scripts/preflight.php --db-policy=runtime` |
+| **Migration (`swsc_migrator`)** | `` `swsc_cmp_db`.* `` only (+ global `USAGE`) | `SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, DROP` (temporary/controlled use only) | `php scripts/preflight.php --db-policy=migration` |
+
+Exact privilege requirements by migration:
+- `001_audit_hardening.sql`: `CREATE, ALTER, INDEX, SELECT, INSERT, UPDATE, DELETE`
+- `002_enforce_tracking_token_not_null.sql`: `ALTER, UPDATE`
+- `003_security_remediation.sql`: `CREATE, ALTER, REFERENCES`
+- `004_fix_complaints_user_fk.sql`: `ALTER, REFERENCES, DROP` (for dropping a legacy `ON DELETE CASCADE` foreign key when present)
+- `005_public_resolution_message.sql`: `ALTER`
+- `006_reset_delivery_state.sql`: `ALTER, UPDATE` (existing schema already supports uncertain-delivery preservation without a Migration 007)

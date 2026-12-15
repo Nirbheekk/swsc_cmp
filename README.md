@@ -67,11 +67,14 @@ Get-Content migrations\006_reset_delivery_state.sql -Raw | & "C:\xampp\mysql\bin
 Run the read-only CLI preflight script before deploying to staging or production (never prints secrets or modifies data; blocked over HTTP via `scripts/.htaccess` and `PHP_SAPI !== 'cli'`):
 
 ```powershell
-# Standard check
+# Standard runtime least-privilege check
 & "C:\xampp\php\php.exe" scripts\preflight.php
 
-# Strict production readiness check
+# Strict production readiness check (runtime DB policy)
 & "C:\xampp\php\php.exe" scripts\preflight.php --strict-production
+
+# Verify a separate temporary migration DB account
+& "C:\xampp\php\php.exe" scripts\preflight.php --db-policy=migration
 
 # Explicit opt-in staging SMTP delivery check (approved test mailbox only)
 & "C:\xampp\php\php.exe" scripts\preflight.php --send-test-email=approved-test@example.com
@@ -116,7 +119,7 @@ All database, mail, timezone, and session settings can be configured via environ
 | `SWSC_SESSION_COOKIE_PATH` | `/` | Session cookie path (set e.g. `/swsc_cmp/` for subdirectory deployments) |
 | `SWSC_SESSION_COOKIE_SECURE` | *(auto HTTPS)* | Force `Secure` session cookie flag (`true` behind TLS/reverse proxy) |
 | `SWSC_BASE_URL` | `http://localhost/swsc_cmp` | Public base URL used in email links |
-| `SWSC_MAIL_MODE` | `smtp` | `smtp` (production), `log` (test capture), `fail` (simulate failure) |
+| `SWSC_MAIL_MODE` | `smtp` | `smtp` (production), `log` (test capture), `fail` (definite failure), `uncertain` (uncertain timeout/drop simulation) |
 | `SWSC_MAIL_HOST` | `smtp.gmail.com` | SMTP server host |
 | `SWSC_MAIL_PORT` | `587` | SMTP port (`587` TLS / `465` SSL) |
 | `SWSC_MAIL_SMTP_AUTH` | `true` | Enable SMTP authentication |
@@ -129,7 +132,6 @@ All database, mail, timezone, and session settings can be configured via environ
 | `SWSC_RESET_COOLDOWN_SECONDS` | `60` | Minimum cooldown between reset emails per account |
 | `SWSC_RESET_MAX_PER_ACCOUNT` | `5` | Maximum password reset requests per account per hour |
 | `SWSC_RESET_MAX_PER_IP` | `15` | Maximum password reset requests per IP per hour |
-| `SWSC_RESET_PENDING_LOCK_MINUTES` | `2` | In-flight pending claim window preventing concurrent reset overwrites |
 | `SWSC_TRACK_MAX_INVALID` | `10` | Maximum invalid public tracking lookups per IP per 15 min |
 | `SWSC_TRACK_MAX_TOTAL` | `30` | Maximum total public tracking lookups per IP per 15 min |
 | `SWSC_UPLOAD_STORAGE_DIR` | `<parent-of-webroot>/swsc_cmp_storage/uploads` | Private attachment storage directory strictly **outside** the public web root |
@@ -190,10 +192,11 @@ Run syntax validation across all application PHP files:
 Get-ChildItem -Recurse -Filter "*.php" | Where-Object { $_.FullName -notmatch '\\mailer\\|\\node_modules\\' } | ForEach-Object { & "C:\xampp\php\php.exe" -l $_.FullName }
 ```
 
-Run the PHP security unit test suite and disposable backup/restore + upload-migrator drill against isolated databases:
+Run the PHP security unit test suite, database privilege policy tests, and disposable backup/restore + upload-migrator drill against isolated databases:
 
 ```powershell
 & "C:\xampp\php\php.exe" tests\unit\security_unit_tests.php
+& "C:\xampp\php\php.exe" tests\unit\preflight_privilege_tests.php
 & "C:\xampp\php\php.exe" tests\unit\backup_restore_test.php
 ```
 

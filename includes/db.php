@@ -503,13 +503,94 @@ function recordPasswordResetRequest(mysqli $conn, string $email, string $ip): vo
 }
 
 /**
- * Record the post-SMTP password-reset delivery outcome with strict execution and
- * affected_rows verification. Never logs raw tokens.
- *
- * @return 'sent'|'sent_state_unconfirmed'|'mail_failed'
+ * Conservatively classify an SMTP transport failure as either 'definite_failure'
+ * (server/config affirmatively rejected before acceptance) or 'uncertain'
+ * (timeout, dropped socket, interrupted post-transmission reply, or unknown error
+ * where SMTP acceptance cannot be ruled out).
  */
-function finalizePasswordResetDeliveryState(mysqli $conn, int $userId, string $tokenHash, bool $mailOk): string {
-    if ($mailOk) {
+function classifySmtpFailure(string $errorMessage, bool $dataStageReached = false, int $smtpCode = 0): string {
+    $msg = strtolower(trim($errorMessage));
+
+    // Any timeout, socket drop, EOF, or network interruption is ALWAYS uncertain
+    $uncertainPatterns = [
+        'timed out',
+        'timeout',
+        'connection reset',
+        'broken pipe',
+        'unexpected eof',
+        'end of file',
+        'eof',
+        'lost connection',
+        'socket closed',
+        'gone away',
+        'errno=10054',
+        'errno=104',
+        'errno=32',
+        'simulated uncertain',
+    ];
+    foreach ($uncertainPatterns as $pat) {
+        if ($msg !== '' && strpos($msg, $pat) !== false) {
+            return 'uncertain';
+        }
+    }
+
+    // If message transmission (DATA stage) already began, only an explicit 4xx/5xx server reply proves rejection
+    if ($dataStageReached) {
+        if ($smtpCode >= 400 && $smtpCode <= 599) {
+            return 'definite_failure';
+        }
+        return 'uncertain';
+    }
+
+    // Explicit 4xx/5xx SMTP rejection code received before/outside uncertain network drop
+    if ($smtpCode >= 400 && $smtpCode <= 599) {
+        return 'definite_failure';
+    }
+
+    // Confirmed pre-transmission configuration, DNS, connect-refusal, auth, or recipient rejection
+    $definitePatterns = [
+        'no valid recipient',
+        'smtp is not configured',
+        'simulated smtp delivery failure',
+        'could not authenticate',
+        'authentication failed',
+        'could not connect to smtp host',
+        'failed to connect to server',
+        'connection refused',
+        'name or service not known',
+        'getaddrinfo',
+        'the following recipients failed',
+        'from address failed',
+        'invalid address',
+    ];
+    foreach ($definitePatterns as $pat) {
+        if ($msg !== '' && strpos($msg, $pat) !== false) {
+            return 'definite_failure';
+        }
+    }
+
+    // Default conservatively to uncertain whenever SMTP non-acceptance cannot be established
+    return 'uncertain';
+}
+
+/**
+ * Record the post-SMTP password-reset delivery outcome with strict execution and
+ * affected_rows verification. Never logs raw tokens or secrets.
+ *
+ * Accepts either a classified outcome string ('accepted'|'definite_failure'|'uncertain')
+ * or a boolean (true => 'accepted', false => 'definite_failure').
+ *
+ * @param string|bool $mailResult
+ * @return 'sent'|'sent_state_unconfirmed'|'mail_failed'|'delivery_uncertain'
+ */
+function finalizePasswordResetDeliveryState(mysqli $conn, int $userId, string $tokenHash, $mailResult): string {
+    if (is_bool($mailResult)) {
+        $outcome = $mailResult ? 'accepted' : 'definite_failure';
+    } else {
+        $outcome = (string)$mailResult;
+    }
+
+    if ($outcome === 'accepted') {
         try {
             $markSent = $conn->prepare(
                 "UPDATE users
@@ -539,7 +620,18 @@ function finalizePasswordResetDeliveryState(mysqli $conn, int $userId, string $t
         }
     }
 
-    // Mailer failed: clear undelivered token and mark state as 'failed' so a clean retry is possible
+    if ($outcome === 'uncertain') {
+        // Conservative rule: SMTP acceptance cannot be ruled out.
+        // Preserve reset_token, reset_expires, and 'pending' state so a potentially delivered
+        // link is NEVER invalidated automatically before expiration.
+        logAppError(
+            'RESET_DELIVERY_UNCERTAIN',
+            'SMTP delivery outcome uncertain for user_id=' . $userId . '; preserving unexpired pending token.'
+        );
+        return 'delivery_uncertain';
+    }
+
+    // Confirmed definite failure: clear undelivered token and mark state 'failed' so a clean retry is allowed
     try {
         $clearUndelivered = $conn->prepare(
             "UPDATE users
@@ -572,13 +664,14 @@ function finalizePasswordResetDeliveryState(mysqli $conn, int $userId, string $t
  * Atomically claim, deliver, and record a password-reset token without holding a DB transaction
  * across SMTP network I/O.
  *
- * Guarantees:
- * - Never overwrites an already-delivered, unexpired reset token ('sent' + reset_expires > NOW()).
- * - Never races an in-flight delivery ('pending' within the last 2 minutes).
+ * Security invariants:
+ * - Never overwrites an unexpired 'sent' token.
+ * - Never overwrites an unexpired 'pending' (in-flight or uncertain) token regardless of age;
+ *   only expired tokens (reset_expires <= NOW()), 'none', or definite 'failed' states may be replaced.
  * - Checks execution AND affected_rows === 1 when recording delivery state after SMTP returns.
- * - Never logs raw reset tokens.
+ * - Never logs raw reset tokens or secrets.
  *
- * @return array{status: 'sent'|'already_active'|'mail_failed'|'sent_state_unconfirmed'|'claim_failed', reason: ?string}
+ * @return array{status: 'sent'|'already_active'|'mail_failed'|'delivery_uncertain'|'sent_state_unconfirmed'|'claim_failed', reason: ?string}
  */
 function issuePasswordResetWithDeliveryState(
     mysqli $conn,
@@ -591,7 +684,6 @@ function issuePasswordResetWithDeliveryState(
 ): array {
     $rawToken = bin2hex(random_bytes(32));
     $tokenHash = hashResetToken($rawToken);
-    $pendingLockMinutes = max(1, (int)getAppConfig('RESET_PENDING_LOCK_MINUTES', 2));
 
     $sessionClause = $invalidateSessions ? ', session_version = session_version + 1' : '';
     $claimSql =
@@ -607,19 +699,14 @@ function issuePasswordResetWithDeliveryState(
                reset_token IS NOT NULL
                AND reset_expires > NOW()
                AND (
-                   reset_delivery_state = 'sent'
+                   reset_delivery_state IN ('sent', 'pending')
                    OR reset_email_sent = 1
-                   OR (
-                       reset_delivery_state = 'pending'
-                       AND reset_requested_at IS NOT NULL
-                       AND reset_requested_at >= DATE_SUB(NOW(), INTERVAL ? MINUTE)
-                   )
                )
            )";
 
     try {
         $claimStmt = $conn->prepare($claimSql);
-        $claimStmt->bind_param('sii', $tokenHash, $userId, $pendingLockMinutes);
+        $claimStmt->bind_param('si', $tokenHash, $userId);
         $claimStmt->execute();
         $claimed = ((int)$claimStmt->affected_rows === 1);
     } catch (\Throwable $e) {
@@ -628,7 +715,6 @@ function issuePasswordResetWithDeliveryState(
     }
 
     if (!$claimed) {
-        // Distinguish active/in-flight token from inactive or missing user
         try {
             $chk = $conn->prepare(
                 "SELECT is_active, reset_token, reset_expires, reset_email_sent, reset_delivery_state
@@ -649,11 +735,55 @@ function issuePasswordResetWithDeliveryState(
     }
 
     // Perform SMTP / mail network I/O outside any open database transaction
-    $mailFn = $mailer ?? 'notifyPasswordReset';
-    $mailOk = (bool)$mailFn($email, $fullName, $rawToken);
+    $mailFn = $mailer ?? 'notifyPasswordResetDetailed';
+    $rawMailResult = $mailFn($email, $fullName, $rawToken);
+    $mailOutcome = 'uncertain';
+    $mailReason = null;
+    if (is_array($rawMailResult)) {
+        $mailOutcome = (string)($rawMailResult['outcome'] ?? 'uncertain');
+        $mailReason = isset($rawMailResult['reason']) ? (string)$rawMailResult['reason'] : null;
+    } elseif (is_bool($rawMailResult)) {
+        $mailOutcome = $rawMailResult ? 'accepted' : 'definite_failure';
+    } elseif (is_string($rawMailResult) && in_array($rawMailResult, ['accepted', 'definite_failure', 'uncertain'], true)) {
+        $mailOutcome = $rawMailResult;
+    }
 
-    $finalStatus = finalizePasswordResetDeliveryState($postMailConn ?? $conn, $userId, $tokenHash, $mailOk);
-    return ['status' => $finalStatus, 'reason' => $finalStatus === 'sent' ? null : $finalStatus];
+    $finalStatus = finalizePasswordResetDeliveryState($postMailConn ?? $conn, $userId, $tokenHash, $mailOutcome);
+    return [
+        'status' => $finalStatus,
+        'reason' => $finalStatus === 'sent' ? null : ($mailReason ?? $finalStatus),
+    ];
+}
+
+/**
+ * Explicitly authorized, audited manual invalidation of an active uncertain ('pending')
+ * password-reset token by an administrator who has confirmed the user did not receive the link.
+ */
+function adminForceInvalidateUncertainReset(mysqli $conn, int $targetUserId, int $adminId): bool {
+    try {
+        $stmt = $conn->prepare(
+            "UPDATE users
+             SET reset_token = NULL,
+                 reset_expires = NULL,
+                 reset_email_sent = 0,
+                 reset_delivery_state = 'none',
+                 reset_requested_at = NULL
+             WHERE user_id = ?
+               AND is_active = 1
+               AND reset_delivery_state = 'pending'"
+        );
+        $stmt->bind_param('i', $targetUserId);
+        $ok = $stmt->execute();
+        $affected = (int)$stmt->affected_rows;
+        logSecurityEvent(
+            'ADMIN_FORCE_INVALIDATE_UNCERTAIN_RESET',
+            'admin_id=' . $adminId . ' target_user_id=' . $targetUserId . ' affected=' . $affected
+        );
+        return $ok && $affected === 1;
+    } catch (\Throwable $e) {
+        logAppError('ADMIN_FORCE_INVALIDATE_RESET_ERROR', 'target_user_id=' . $targetUserId . ': ' . $e->getMessage());
+        return false;
+    }
 }
 
 /**
@@ -1255,11 +1385,16 @@ function getMailEncryption(): string {
 }
 
 /**
- * Core email sender using PHPMailer + SMTP.
- * Supports SWSC_MAIL_MODE=log (for automated testing without external SMTP)
- * and SWSC_MAIL_MODE=fail (for testing error handling).
+ * Detailed email sender returning classified SMTP outcome:
+ *   - 'accepted': SMTP server accepted message for processing (does not guarantee final inbox delivery)
+ *   - 'definite_failure': confirmed configuration, auth, recipient, or pre-acceptance SMTP rejection
+ *   - 'uncertain': timeout, dropped socket, interrupted post-transmission reply, or ambiguous exception
+ *
+ * Supports SWSC_MAIL_MODE=log, SWSC_MAIL_MODE=fail, SWSC_MAIL_MODE=uncertain, and smtp.
+ *
+ * @return array{outcome: 'accepted'|'definite_failure'|'uncertain', reason: ?string}
  */
-function sendEmail(string $to, string $subject, string $body): bool {
+function sendEmailDetailed(string $to, string $subject, string $body): array {
     $safeSubject = sanitizeEmailHeader($subject);
     $recipients = array_values(array_filter(
         array_map('trim', explode(',', $to)),
@@ -1268,7 +1403,7 @@ function sendEmail(string $to, string $subject, string $body): bool {
 
     if (count($recipients) === 0) {
         logMailFailure($to, $safeSubject, 'No valid recipient addresses.');
-        return false;
+        return ['outcome' => 'definite_failure', 'reason' => 'invalid_recipient'];
     }
 
     $plainText = trim(preg_replace('/\s+/', ' ', html_entity_decode(strip_tags($body), ENT_QUOTES, 'UTF-8')) ?? '');
@@ -1287,12 +1422,17 @@ function sendEmail(string $to, string $subject, string $body): bool {
             'text'      => $plainText,
         ];
         file_put_contents($dir . '/test_emails.jsonl', json_encode($entry) . PHP_EOL, FILE_APPEND | LOCK_EX);
-        return true;
+        return ['outcome' => 'accepted', 'reason' => null];
     }
 
     if ($mailMode === 'fail') {
         logMailFailure(implode(', ', $recipients), $safeSubject, 'Simulated SMTP delivery failure (SWSC_MAIL_MODE=fail).');
-        return false;
+        return ['outcome' => 'definite_failure', 'reason' => 'simulated_failure'];
+    }
+
+    if ($mailMode === 'uncertain') {
+        logMailFailure(implode(', ', $recipients), $safeSubject, 'Simulated uncertain SMTP timeout/interruption (SWSC_MAIL_MODE=uncertain).');
+        return ['outcome' => 'uncertain', 'reason' => 'simulated_uncertain'];
     }
 
     $mailHost = (string)getAppConfig('MAIL_HOST', '');
@@ -1306,7 +1446,7 @@ function sendEmail(string $to, string $subject, string $body): bool {
 
     if ($mailHost === '' || ($mailAuth && ($mailUser === '' || $mailPass === ''))) {
         logMailFailure(implode(', ', $recipients), $safeSubject, 'SMTP is not configured (missing host, username, or password).');
-        return false;
+        return ['outcome' => 'definite_failure', 'reason' => 'smtp_not_configured'];
     }
 
     require_once PROJECT_ROOT . '/mailer/PHPMailer.php';
@@ -1336,15 +1476,43 @@ function sendEmail(string $to, string $subject, string $body): bool {
         $mail->AltBody = $plainText;
 
         if (!$mail->send()) {
-            logMailFailure(implode(', ', $recipients), $safeSubject, $mail->ErrorInfo ?: 'send() returned false');
-            return false;
+            $err = $mail->ErrorInfo ?: 'send() returned false';
+            $smtpCode = 0;
+            $dataStage = (stripos($err, 'data not accepted') !== false || stripos($err, 'end of data') !== false);
+            $smtpInst = $mail->getSMTPInstance();
+            if ($smtpInst !== null) {
+                $smtpErr = $smtpInst->getError();
+                $smtpCode = (int)($smtpErr['smtp_code'] ?? 0);
+            }
+            $classification = classifySmtpFailure($err, $dataStage, $smtpCode);
+            logMailFailure(implode(', ', $recipients), $safeSubject, $err . ' [classification=' . $classification . ']');
+            return ['outcome' => $classification, 'reason' => $classification];
         }
-        return true;
+        return ['outcome' => 'accepted', 'reason' => null];
     } catch (\PHPMailer\PHPMailer\Exception $e) {
         $err = $mail->ErrorInfo ?: $e->getMessage();
-        logMailFailure(implode(', ', $recipients), $safeSubject, $err);
-        return false;
+        $smtpCode = 0;
+        $dataStage = (stripos($err, 'data not accepted') !== false || stripos($err, 'end of data') !== false);
+        $smtpInst = $mail->getSMTPInstance();
+        if ($smtpInst !== null) {
+            $smtpErr = $smtpInst->getError();
+            $smtpCode = (int)($smtpErr['smtp_code'] ?? 0);
+        }
+        $classification = classifySmtpFailure($err, $dataStage, $smtpCode);
+        logMailFailure(implode(', ', $recipients), $safeSubject, $err . ' [classification=' . $classification . ']');
+        return ['outcome' => $classification, 'reason' => $classification];
+    } catch (\Throwable $e) {
+        logMailFailure(implode(', ', $recipients), $safeSubject, $e->getMessage() . ' [classification=uncertain]');
+        return ['outcome' => 'uncertain', 'reason' => 'unexpected_transport_error'];
     }
+}
+
+/**
+ * Core email sender using PHPMailer + SMTP (boolean compatibility wrapper around sendEmailDetailed).
+ */
+function sendEmail(string $to, string $subject, string $body): bool {
+    $res = sendEmailDetailed($to, $subject, $body);
+    return $res['outcome'] === 'accepted';
 }
 
 /** Append a failed-send line to logs/mail_errors.log (never storing secrets) */
@@ -1437,14 +1605,24 @@ function notifyUserStatusChange(string $email, string $fullName, string $trackin
     return sendEmail($email, $subject, $body);
 }
 
-function notifyPasswordReset(string $email, string $fullName, string $token): bool {
+/**
+ * Send password-reset email and return classified SMTP delivery outcome.
+ *
+ * @return array{outcome: 'accepted'|'definite_failure'|'uncertain', reason: ?string}
+ */
+function notifyPasswordResetDetailed(string $email, string $fullName, string $token): array {
     $resetLink = getBaseUrl() . '/reset_password.php?token=' . urlencode($token);
     $subject = 'Password Reset - SWSC Complaint Portal';
     $bodyHtml = "<p>Dear <strong>" . e($fullName) . "</strong>,</p>
         <p>We received a request to reset your password. Click the button below to choose a new password.</p>
         <p>This link is valid for <strong>1 hour</strong> and can only be used once. Completing a reset will sign out all existing sessions.</p>";
     $body = emailTemplate('Password Reset Request', 'No changes until you reset it.', $bodyHtml, 'Reset Password', $resetLink);
-    return sendEmail($email, $subject, $body);
+    return sendEmailDetailed($email, $subject, $body);
+}
+
+function notifyPasswordReset(string $email, string $fullName, string $token): bool {
+    $res = notifyPasswordResetDetailed($email, $fullName, $token);
+    return $res['outcome'] === 'accepted';
 }
 
 function notifyTeacherInvitation(string $email, string $fullName, string $token): bool {

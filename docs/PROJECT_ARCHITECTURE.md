@@ -34,7 +34,7 @@ The SWSC Complaint Management Portal is a server-rendered PHP 8 + MySQL/MariaDB 
 | Admin | `admin/view_complaint.php` | Admin | Full complaint review, transactional status updates, remarks, and history |
 | Admin | `admin/export.php` | Admin (POST) | CSRF-protected, formula-sanitized CSV report export |
 | Admin | `admin/mail_test.php` | Admin | Masked SMTP configuration inspection, live test send, and error log viewer |
-| CLI Ops | `scripts/preflight.php`, `scripts/migrate_uploads_to_private.php` | CLI Only (HTTP 403) | Read-only production preflight & opt-in staging SMTP tester; SHA-256 verified non-destructive upload migrator |
+| CLI Ops | `scripts/preflight.php`, `includes/db_privilege_policy.php`, `scripts/migrate_uploads_to_private.php` | CLI Only (HTTP 403) | Read-only production preflight with MySQL/MariaDB `SHOW GRANTS` runtime/migration least-privilege verification & opt-in staging SMTP tester; SHA-256 verified non-destructive upload migrator |
 | Assets | `js/app.js`, `css/style.css` | Public | External CSP-compliant delete/action confirmations, copy-to-clipboard, and responsive styling |
 
 ---
@@ -86,9 +86,10 @@ The SWSC Complaint Management Portal is a server-rendered PHP 8 + MySQL/MariaDB 
 
 ### 3.10 Password Reset Workflow
 - Both `forgot_password.php` and `admin/users.php` delegate to `issuePasswordResetWithDeliveryState()` (`includes/db.php`), backed by `users.reset_delivery_state` (`none`/`pending`/`sent`/`failed`) and `users.reset_requested_at`.
-- A short single-statement conditional `UPDATE` atomically claims delivery (`'pending'`) without holding a DB transaction open during SMTP network I/O, refusing to overwrite an unexpired `'sent'` token or an active in-flight `'pending'` claim.
-- Post-SMTP state recording (`finalizePasswordResetDeliveryState()`) checks both `execute()` and `affected_rows === 1`, returning `'sent'`, `'mail_failed'` (token cleared, retryable), or `'sent_state_unconfirmed'` (honest warning logged without claiming state recorded).
-- `reset_password.php` performs an atomic transactional conditional `UPDATE ... WHERE user_id = ? AND reset_token = ? AND reset_expires > NOW() AND is_active = 1` checking `affected_rows === 1`, clearing token/delivery state and incrementing `session_version` in one statement to invalidate all active sessions immediately.
+- A short single-statement conditional `UPDATE` atomically claims delivery (`'pending'`) without holding a DB transaction open during SMTP network I/O, refusing to overwrite ANY unexpired `'sent'` or `'pending'` (in-flight or uncertain) token regardless of age — only expired tokens (`reset_expires <= NOW()`), `'none'`, or definite `'failed'` states may be replaced automatically.
+- `sendEmailDetailed()` + `classifySmtpFailure()` conservatively distinguish confirmed pre-acceptance rejections (`'definite_failure'` -> token cleared, state `'failed'`, retryable) from uncertain timeouts, socket drops, or post-transmission interruptions (`'uncertain'` -> token & `'pending'` state preserved until expiration or explicit audited `adminForceInvalidateUncertainReset()`).
+- Post-SMTP state recording (`finalizePasswordResetDeliveryState()`) checks both `execute()` and `affected_rows === 1`, returning `'sent'`, `'mail_failed'`, `'delivery_uncertain'`, or `'sent_state_unconfirmed'` (preserving token & `'pending'` state without falsely claiming `'sent'`). Note that SMTP acceptance confirms only that the mail server accepted the message for processing, not final inbox delivery.
+- `reset_password.php` performs an atomic transactional conditional `UPDATE ... WHERE user_id = ? AND reset_token = ? AND reset_expires > NOW() AND is_active = 1` checking `affected_rows === 1`, clearing token/delivery state and incrementing `session_version` in one statement to invalidate all active sessions immediately (failed validation never clears an active token).
 
 ### 3.11 File Upload & Retrieval Workflow
 - `handleImageUpload()` distinguishes `UPLOAD_ERR_NO_FILE` from actual upload errors, blocks oversized (>2 MB) files, double-extension executable names, MIME spoofing (`finfo`), and non-images (`getimagesize()`), saves into `SWSC_UPLOAD_STORAGE_DIR` strictly outside the public web root (`0640` permissions), and returns canonical `private/<random>.<ext>`.

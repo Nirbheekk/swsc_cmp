@@ -10,6 +10,7 @@ declare(strict_types=1);
  * Usage (CLI only):
  *   php scripts/preflight.php
  *   php scripts/preflight.php --strict-production
+ *   php scripts/preflight.php --db-policy=runtime|migration
  *   php scripts/preflight.php --send-test-email=approved-test@example.com
  */
 
@@ -20,16 +21,22 @@ if (PHP_SAPI !== 'cli') {
 }
 
 $strictProd = false;
+$dbPolicy = 'runtime';
 $testEmailRecipient = null;
 foreach (array_slice($argv ?? [], 1) as $arg) {
     if ($arg === '--strict-production') {
         $strictProd = true;
+    } elseif (strpos($arg, '--db-policy=') === 0) {
+        $val = strtolower(trim(substr($arg, strlen('--db-policy='))));
+        if (in_array($val, ['runtime', 'migration'], true)) {
+            $dbPolicy = $val;
+        }
     } elseif (strpos($arg, '--send-test-email=') === 0) {
         $testEmailRecipient = trim(substr($arg, strlen('--send-test-email=')));
     }
 }
 
-$counts = ['PASS' => 0, 'FAIL' => 0, 'WARNING' => 0, 'NOT TESTED' => 0];
+$counts = ['PASS' => 0, 'FAIL' => 0, 'WARNING' => 0, 'NOT VERIFIED' => 0, 'NOT TESTED' => 0];
 
 function reportCheck(string $status, string $name, string $detail): void {
     global $counts;
@@ -37,11 +44,11 @@ function reportCheck(string $status, string $name, string $detail): void {
         $status = 'FAIL';
     }
     $counts[$status]++;
-    printf("[%s] %-36s %s\n", str_pad($status, 10), $name, $detail);
+    printf("[%s] %-36s %s\n", str_pad($status, 12), $name, $detail);
 }
 
 echo "========================================================================\n";
-echo "SWSC CMP Production Preflight Checker (" . ($strictProd ? 'STRICT PRODUCTION' : 'STANDARD') . ")\n";
+echo "SWSC CMP Production Preflight Checker (" . ($strictProd ? 'STRICT PRODUCTION' : 'STANDARD') . ", DB Policy: " . strtoupper($dbPolicy) . ")\n";
 echo "========================================================================\n";
 
 // 1. PHP Version
@@ -78,6 +85,7 @@ $requiredFiles = [
     'edit_complaint.php',
     'delete_complaint.php',
     'includes/db.php',
+    'includes/db_privilege_policy.php',
     'includes/header.php',
     'includes/footer.php',
     'includes/mail_config.example.php',
@@ -143,22 +151,45 @@ if ($dbConnected && $conn instanceof mysqli) {
         reportCheck('PASS', 'Database Credentials', 'Non-root DB user "' . DB_USER . '" with non-empty password.');
     }
 
-    try {
-        $grantsRes = $conn->query('SHOW GRANTS FOR CURRENT_USER()');
-        $overPrivileged = false;
-        while ($gRow = $grantsRes->fetch_row()) {
-            $grantStr = strtoupper((string)($gRow[0] ?? ''));
-            if (strpos($grantStr, 'ALL PRIVILEGES ON *.*') !== false || strpos($grantStr, 'SUPER') !== false) {
-                $overPrivileged = true;
-            }
+    require_once $projectRoot . '/includes/db_privilege_policy.php';
+    $privReport = inspectDatabasePrivileges($conn, DB_NAME, $dbPolicy);
+    $acctLabel = $privReport['current_user'] !== '' ? $privReport['current_user'] : DB_USER;
+    $engineLabel = $privReport['engine'] . ' ' . $privReport['server_version'];
+
+    reportCheck(
+        'PASS',
+        'Database Server & Identity',
+        $engineLabel . ' | authenticated as ' . $acctLabel . ' | policy=' . $dbPolicy
+    );
+
+    if ($privReport['status'] === 'PASS') {
+        $dbPrivs = implode(', ', $privReport['evaluation']['target_db_privileges']);
+        reportCheck(
+            'PASS',
+            'Database Privileges (' . $dbPolicy . ')',
+            'Least-privilege verified on `' . DB_NAME . '`.* (' . $dbPrivs . '); no excessive global or schema grants.'
+        );
+    } elseif ($privReport['status'] === 'NOT VERIFIED') {
+        reportCheck(
+            'NOT VERIFIED',
+            'Database Privileges (' . $dbPolicy . ')',
+            'Grant inspection incomplete (never treated as PASS). Run manually as DBA: ' . $privReport['manual_sql']
+        );
+    } else {
+        $violations = $privReport['evaluation']['violations'];
+        $summary = implode(' | ', array_slice($violations, 0, 4));
+        if (count($violations) > 4) {
+            $summary .= ' (+' . (count($violations) - 4) . ' more)';
         }
-        if ($overPrivileged) {
-            reportCheck($strictProd ? 'FAIL' : 'WARNING', 'Database Privileges', 'Current DB user has global/superuser grants; restrict to application database only.');
-        } else {
-            reportCheck('PASS', 'Database Privileges', 'No global ALL PRIVILEGES or SUPER grant detected.');
+        reportCheck(
+            'FAIL',
+            'Database Privileges (' . $dbPolicy . ')',
+            $summary
+        );
+        echo "  Remediation (use placeholders, keep runtime and migration accounts separate):\n";
+        foreach (explode("\n", formatSafeDbRemediation(DB_NAME)) as $remLine) {
+            echo "    " . $remLine . "\n";
         }
-    } catch (\Throwable $e) {
-        reportCheck('WARNING', 'Database Privileges', 'Could not inspect SHOW GRANTS.');
     }
 
     // 6. Schema & migrations 001-006 check
@@ -407,12 +438,14 @@ if ($testEmailRecipient === null) {
 
 echo "------------------------------------------------------------------------\n";
 printf(
-    "SUMMARY: PASS=%d  FAIL=%d  WARNING=%d  NOT TESTED=%d\n",
+    "SUMMARY: PASS=%d  FAIL=%d  WARNING=%d  NOT VERIFIED=%d  NOT TESTED=%d\n",
     $counts['PASS'],
     $counts['FAIL'],
     $counts['WARNING'],
+    $counts['NOT VERIFIED'],
     $counts['NOT TESTED']
 );
 echo "========================================================================\n";
 
-exit($counts['FAIL'] > 0 ? 1 : 0);
+$exitFail = ($counts['FAIL'] > 0) || ($strictProd && $counts['NOT VERIFIED'] > 0);
+exit($exitFail ? 1 : 0);

@@ -405,4 +405,74 @@ test.describe('Authentication - Password Reset, Rate Limiting & Session Invalida
     await ctxA1.close();
     await ctxA2.close();
   });
+
+  test('preserves unexpired pending reset (>2 min old), keeps token on failed validation, and supports audited manual admin invalidation', async ({ browser }) => {
+    await clearLoginAttempts();
+    clearCapturedEmails();
+    const target = TEST_USERS.studentB;
+    const rawPending = 'b'.repeat(64);
+    const pendingHash = crypto.createHash('sha256').update(rawPending).digest('hex');
+
+    // Seed an unexpired 'pending' (uncertain) token requested 15 minutes ago (>2 min stale threshold)
+    await executeSql(
+      "UPDATE users SET reset_token = ?, reset_expires = DATE_ADD(NOW(), INTERVAL 45 MINUTE), reset_email_sent = 0, reset_delivery_state = 'pending', reset_requested_at = DATE_SUB(NOW(), INTERVAL 15 MINUTE) WHERE email = ?",
+      [pendingHash, target.email]
+    );
+
+    const ctxPub = await browser.newContext();
+    const pPub = await ctxPub.newPage();
+
+    // 1. Public forgot_password.php returns generic success, sends 0 emails, and preserves the >2m pending token
+    await pPub.goto('/forgot_password.php');
+    await pPub.fill('input[name="email"]', target.email);
+    await pPub.click('[data-testid="forgot-submit"]');
+    await expect(pPub.locator('[data-testid="forgot-success"]')).toBeVisible();
+    expect(readCapturedEmails().length).toBe(0);
+
+    const afterPub = await queryRows('SELECT reset_token, reset_delivery_state FROM users WHERE email = ?', [target.email]);
+    expect(afterPub[0].reset_token).toBe(pendingHash);
+    expect(afterPub[0].reset_delivery_state).toBe('pending');
+
+    // 2. Failed password-reset validation (password mismatch) MUST NOT clear the active token
+    await pPub.goto(`/reset_password.php?token=${rawPending}`);
+    await pPub.fill('input[name="password"]', 'ValidPass1');
+    await pPub.fill('input[name="password_confirm"]', 'DifferentPass2');
+    await pPub.click('[data-testid="reset-submit"]');
+    await expect(pPub.locator('[data-testid="reset-error"]')).toContainText('do not match');
+
+    const afterBadReset = await queryRows('SELECT reset_token, reset_delivery_state FROM users WHERE email = ?', [target.email]);
+    expect(afterBadReset[0].reset_token).toBe(pendingHash);
+    expect(afterBadReset[0].reset_delivery_state).toBe('pending');
+
+    // 3. Admin reset attempt preserves the uncertain pending token and offers explicit audited manual invalidation
+    const ctxAdmin = await browser.newContext();
+    const pAdmin = await ctxAdmin.newPage();
+    const uid = Number((await queryRows('SELECT user_id FROM users WHERE email = ?', [target.email]))[0].user_id);
+
+    await loginAs(pAdmin, TEST_USERS.admin.email, TEST_USERS.admin.password);
+    await pAdmin.goto('/admin/users.php');
+    pAdmin.once('dialog', (d) => d.accept());
+    await pAdmin.click(`[data-testid="admin-reset-user-${uid}"]`);
+
+    await expect(pAdmin.locator('[data-testid="admin-users-success"]')).toHaveCount(0);
+    await expect(pAdmin.locator('[data-testid="admin-users-warning"]')).toContainText('uncertain delivery confirmation');
+    await expect(pAdmin.locator('[data-testid="admin-force-invalidate-reset-btn"]')).toBeVisible();
+    expect(readCapturedEmails().length).toBe(0);
+
+    const afterAdmRetry = await queryRows('SELECT reset_token FROM users WHERE user_id = ?', [uid]);
+    expect(afterAdmRetry[0].reset_token).toBe(pendingHash);
+
+    // 4. Explicit audited manual invalidation clears pending token cleanly
+    pAdmin.once('dialog', (d) => d.accept());
+    await pAdmin.click('[data-testid="admin-force-invalidate-reset-btn"]');
+    await expect(pAdmin.locator('[data-testid="admin-users-warning"]')).toContainText('manually invalidated');
+
+    const afterManual = await queryRows('SELECT reset_token, reset_delivery_state FROM users WHERE user_id = ?', [uid]);
+    expect(afterManual[0].reset_token).toBeNull();
+    expect(afterManual[0].reset_delivery_state).toBe('none');
+
+    await logout(pAdmin);
+    await ctxPub.close();
+    await ctxAdmin.close();
+  });
 });

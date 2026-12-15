@@ -16,14 +16,24 @@ The production ZIP (`dist/swsc_cmp-production-FINAL.zip`) deliberately omits sec
 2. **Writable runtime directories** (keep application PHP/CSS/JS read-only to the web server user where practical):
    - `SWSC_UPLOAD_STORAGE_DIR` (outside web root): owner/group writable (`0750`), uploaded files (`0640`), no execute bit.
    - `logs/`: writable by PHP/web server (`0750`), blocked from direct HTTP access.
-3. **Default admin password**: change `admin@swsc.edu.np` (`admin123`) immediately before exposing the server.
-4. **Least-privilege DB user**:
+3. **Default admin password**: change `admin@swsc.edu.np` (`admin123`) immediately before exposing the server — the default password is never acceptable in staging or production.
+4. **Separate Runtime vs. Migration Database Accounts** (the PHP web application runtime account must **never** be a database administrator or hold DDL/global grants):
    ```sql
-   CREATE USER 'swsc_app'@'localhost' IDENTIFIED BY '<strong-unique-password>';
-   GRANT SELECT, INSERT, UPDATE, DELETE ON swsc_cmp_db.* TO 'swsc_app'@'localhost';
+   -- 1. Runtime web application account (SELECT, INSERT, UPDATE, DELETE on swsc_cmp_db ONLY)
+   CREATE USER 'swsc_app'@'localhost' IDENTIFIED BY '<strong-unique-runtime-password>';
+   GRANT SELECT, INSERT, UPDATE, DELETE ON `swsc_cmp_db`.* TO 'swsc_app'@'localhost';
+
+   -- 2. Separate temporary/controlled migration account (never configured in PHP web runtime)
+   --    Exact privileges needed by migrations 001-006:
+   --    SELECT/INSERT/UPDATE/DELETE (data backfills), CREATE/ALTER/INDEX/REFERENCES (tables, columns, FKs),
+   --    DROP (required by migration 004 when replacing a legacy ON DELETE CASCADE foreign key)
+   CREATE USER 'swsc_migrator'@'localhost' IDENTIFIED BY '<strong-unique-migration-password>';
+   GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, DROP
+     ON `swsc_cmp_db`.* TO 'swsc_migrator'@'localhost';
+
    FLUSH PRIVILEGES;
    ```
-   (Use a separate administrative DB user only while applying SQL migrations.)
+   Forbidden for the runtime account (flagged as `[FAIL]` by `scripts/preflight.php`): any global privilege other than `USAGE` (`SELECT`, `INSERT`, `UPDATE`, `DELETE`, `ALL PRIVILEGES`, `SUPER`, `FILE`, `PROCESS`, `CREATE USER`, `CREATE`, `DROP`, `SHUTDOWN`, `RELOAD`, `REPLICATION*`, `BINLOG MONITOR`, MySQL 8 dynamic admin privileges), `WITH GRANT OPTION`, `PROXY`, unverified `ROLE` grants, cross-database grants, and database-level DDL/routine grants (`CREATE`, `ALTER`, `DROP`, `INDEX`, `REFERENCES`, `TRIGGER`, `EVENT`, `CREATE ROUTINE`, `ALTER ROUTINE`, `EXECUTE`).
 
 ---
 
@@ -50,11 +60,24 @@ The production ZIP (`dist/swsc_cmp-production-FINAL.zip`) deliberately omits sec
 4. **Private Storage**: Create `SWSC_UPLOAD_STORAGE_DIR` outside the web root (`0750`); run `scripts/migrate_uploads_to_private.php` if migrating legacy uploads (verifies SHA-256 checksums and resolves destination collisions safely without deleting originals).
 5. **Run CLI Production Preflight**:
    ```bash
+   # Verify runtime DB account & strict production checks
    php scripts/preflight.php --strict-production
+
+   # Verify separate migration DB account before applying schema migrations
+   php scripts/preflight.php --db-policy=migration
+
    # Explicit opt-in live staging SMTP verification (approved test inbox only):
    php scripts/preflight.php --send-test-email=approved-staging-inbox@example.com
    ```
-   Confirm `scripts/preflight.php` returns HTTP 403 over the web server.
+   - `[FAIL]`: Hard policy violation (e.g., default `admin123` password, global or DDL DB grants on runtime account, missing required runtime DML grant, missing migrations, unwritable private storage).
+   - `[NOT VERIFIED]`: Grant inspection could not complete (e.g., `SHOW GRANTS` denied) — **never treated as PASS**; run the printed manual `SHOW GRANTS FOR '<user>'@'<host>';` SQL as a DBA to verify.
+   - `[NOT TESTED]`: Live SMTP test was not invoked. Note that SMTP acceptance confirms only that the mail server accepted the message for processing; it does not prove final inbox delivery.
+   - Confirm `scripts/preflight.php` returns HTTP 403 over the web server.
+
+### Password-Reset Uncertain Delivery Operations
+- An unexpired `pending` (in-flight, SMTP timeout, post-transmission connection drop, or failed post-SMTP DB finalization) reset token is **never automatically replaced** until `reset_expires <= NOW()`.
+- Only a **confirmed definite SMTP failure** (e.g., auth failure, invalid recipient, refused connect, explicit 4xx/5xx server rejection) marks state `failed`, clears the unusable token, and enables immediate retry.
+- If an administrator must clear an unexpired uncertain `pending` reset before its 1-hour expiry, confirm first that the user did not receive the email, then use the explicit, CSRF-protected, audited **Manually Invalidate Uncertain Reset** action in `admin/users.php`.
 6. **End-to-End Staging Checks**:
    - Verify HTTPS + HSTS + `Secure`/`HttpOnly`/`SameSite=Lax` cookies + strict CSP without `'unsafe-inline'`.
    - Confirm HTTP 403/404 on `/includes/db.php`, `/includes/mail_config.example.php`, `/logs/`, `/migrations/`, `/uploads/`, `/scripts/preflight.php`, `/.git/`, `/database.sql`.
@@ -159,7 +182,7 @@ php scripts/preflight.php --strict-production
 
 - [ ] **Revoke & rotate** the previously exposed local Gmail App Password in Google Account Security; set fresh SMTP credentials via `SWSC_MAIL_*` env vars.
 - [ ] **Change default admin password** (`admin@swsc.edu.np` / `admin123`) and verify `php scripts/preflight.php --strict-production` reports `[PASS] Default Admin Password`.
-- [ ] **Provision least-privilege MySQL user** (`SELECT, INSERT, UPDATE, DELETE` on `swsc_cmp_db` only; no `root`, strong unique password).
+- [ ] **Provision separate least-privilege runtime DB user** (`SELECT, INSERT, UPDATE, DELETE` on `swsc_cmp_db.*` only; no global/DDL grants) and a **separate migration DB account**; verify `php scripts/preflight.php --strict-production` reports `[PASS] Database Privileges (runtime)`.
 - [ ] **Deploy from `dist/swsc_cmp-production-FINAL.zip`** after verifying its SHA-256 checksum (zero `tests/`, `node_modules/`, screenshots, or dev configs in web root).
 - [ ] **Enable HTTPS + valid TLS certificate** with HTTP → HTTPS `301` redirect, `SWSC_BASE_URL=https://...`, and `SWSC_SESSION_COOKIE_SECURE=true`.
 - [ ] **Configure `SWSC_UPLOAD_STORAGE_DIR`** strictly outside the public web root (`0750` dir, `0640` files) and migrate any legacy uploads with `php scripts/migrate_uploads_to_private.php`.
