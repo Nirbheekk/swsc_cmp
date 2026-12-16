@@ -2,17 +2,26 @@
 declare(strict_types=1);
 
 /**
- * Automated Schema Parity & Migration 007 Verification Suite.
+ * Automated Full 8-Table Structural Schema-Parity & Migration 007 Verification Suite.
  *
- * Verifies canonical parity (complaints.category_id NOT NULL + ON DELETE RESTRICT,
- * complaints.user_id NULL + ON DELETE SET NULL) across:
- *   1. Fresh installation (database.sql) + Migration 007 x2 (no-op safety)
- *   2. Legacy MariaDB 10.4 schema (custom FK names, SET NULL category, CASCADE user) -> 001..007 x2
- *   3. Previously migrated 001..006 schema (SET NULL category) -> 007 x2
- *   4. Partially migrated schemas (missing category FK; nullable column with existing RESTRICT FK) -> 007 x2
- *   5. Fail-safe abort when NULL category_id exists (existing FK & rows preserved untouched)
- *   6. Behavioral parity: deleting referenced category blocked (errno 1451); unreferenced allowed
- *   7. SHOW CREATE TABLE complaints semantic comparison (fresh vs upgraded)
+ * Compares fresh database.sql installations against upgraded legacy MariaDB 10.4
+ * databases (migrations 001..007) across ALL 8 tables on:
+ *   - Table names
+ *   - Column names, data types, nullability, defaults, and EXTRA attributes
+ *   - Primary keys
+ *   - Foreign keys (column, referenced table/column, DELETE_RULE, UPDATE_RULE)
+ *   - Indexes and unique constraints (uniqueness + ordered column list)
+ *
+ * Also tests:
+ *   - Negative mutation proof (comparator FAILS when material drift is injected)
+ *   - Fresh install + 001..007 x2 (no-op safety)
+ *   - Legacy 10.4 schema + 001..007 x2 (full parity)
+ *   - Previously migrated 001..006 DB + 007 x2
+ *   - Simulated partial DDL failure (interrupted after dropping legacy FK) -> safe resume
+ *   - Partially migrated nullable RESTRICT column -> safe normalization
+ *   - Fail-safe abort on NULL category_id & duplicate category FKs (zero DDL executed)
+ *   - Category deletion blocked (errno 1451) when multiple complaints reference a category;
+ *     unreferenced category deletion succeeds on both fresh & upgraded DBs.
  *
  * Uses strictly disposable databases (NEVER touches swsc_cmp_db).
  */
@@ -61,41 +70,201 @@ function runSqlScript(mysqli $conn, string $sql): bool {
     }
 }
 
-function getComplaintsSchemaSummary(mysqli $conn, string $dbName): array {
-    $col = $conn->query(
-        "SELECT COLUMN_NAME, IS_NULLABLE, COLUMN_TYPE
-         FROM information_schema.COLUMNS
-         WHERE TABLE_SCHEMA = '$dbName' AND TABLE_NAME = 'complaints'
-           AND COLUMN_NAME IN ('user_id', 'category_id', 'tracking_token')"
-    );
-    $cols = [];
-    while ($r = $col->fetch_assoc()) {
-        $cols[(string)$r['COLUMN_NAME']] = [
-            'nullable' => strtoupper((string)$r['IS_NULLABLE']),
-            'type'     => strtolower((string)$r['COLUMN_TYPE']),
+function normalizeDefault(?string $val): string {
+    if ($val === null) {
+        return 'NULL';
+    }
+    $clean = trim($val);
+    if (strcasecmp($clean, 'NULL') === 0) {
+        return 'NULL';
+    }
+    if (strlen($clean) >= 2 && $clean[0] === "'" && substr($clean, -1) === "'") {
+        $clean = substr($clean, 1, -1);
+    }
+    if (stripos($clean, 'current_timestamp') !== false) {
+        return 'CURRENT_TIMESTAMP';
+    }
+    return $clean;
+}
+
+/**
+ * Snapshot complete structural metadata for all tables in $dbName.
+ */
+function snapshotDatabaseSchema(mysqli $conn, string $dbName): array {
+    $tables = [];
+    $tRes = $conn->query("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = '$dbName' ORDER BY TABLE_NAME");
+    while ($tr = $tRes->fetch_assoc()) {
+        $tables[] = (string)$tr['TABLE_NAME'];
+    }
+
+    $schema = [];
+    foreach ($tables as $tbl) {
+        // 1. Columns (name, type, nullability, default, extra)
+        $cols = [];
+        $cRes = $conn->query(
+            "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, EXTRA
+             FROM information_schema.COLUMNS
+             WHERE TABLE_SCHEMA = '$dbName' AND TABLE_NAME = '$tbl'
+             ORDER BY ORDINAL_POSITION"
+        );
+        while ($c = $cRes->fetch_assoc()) {
+            $cols[(string)$c['COLUMN_NAME']] = [
+                'type'     => strtolower(str_replace(' ', '', (string)$c['COLUMN_TYPE'])),
+                'nullable' => strtoupper((string)$c['IS_NULLABLE']),
+                'default'  => normalizeDefault($c['COLUMN_DEFAULT']),
+                'extra'    => strtolower(trim((string)$c['EXTRA'])),
+            ];
+        }
+
+        // 2. Indexes & Primary Key (normalized by uniqueness + ordered column list; ignores auto-generated key names)
+        $idxByName = [];
+        $iRes = $conn->query(
+            "SELECT INDEX_NAME, NON_UNIQUE, SEQ_IN_INDEX, COLUMN_NAME
+             FROM information_schema.STATISTICS
+             WHERE TABLE_SCHEMA = '$dbName' AND TABLE_NAME = '$tbl'
+             ORDER BY INDEX_NAME, SEQ_IN_INDEX"
+        );
+        while ($i = $iRes->fetch_assoc()) {
+            $name = (string)$i['INDEX_NAME'];
+            if (!isset($idxByName[$name])) {
+                $idxByName[$name] = [
+                    'primary' => ($name === 'PRIMARY'),
+                    'unique'  => ((int)$i['NON_UNIQUE'] === 0),
+                    'cols'    => [],
+                ];
+            }
+            $idxByName[$name]['cols'][] = (string)$i['COLUMN_NAME'];
+        }
+        $pk = [];
+        $idxSignatures = [];
+        foreach ($idxByName as $info) {
+            if ($info['primary']) {
+                $pk = $info['cols'];
+            } else {
+                $sig = ($info['unique'] ? 'UNIQUE:' : 'INDEX:') . implode(',', $info['cols']);
+                $idxSignatures[] = $sig;
+            }
+        }
+        $idxSignatures = array_values(array_unique($idxSignatures));
+        sort($idxSignatures);
+
+        // 3. Foreign keys (column -> referenced_table.referenced_column, DELETE_RULE, UPDATE_RULE)
+        $fkRules = [];
+        $rcRes = $conn->query(
+            "SELECT CONSTRAINT_NAME, REFERENCED_TABLE_NAME, DELETE_RULE, UPDATE_RULE
+             FROM information_schema.REFERENTIAL_CONSTRAINTS
+             WHERE CONSTRAINT_SCHEMA = '$dbName' AND TABLE_NAME = '$tbl'"
+        );
+        while ($rc = $rcRes->fetch_assoc()) {
+            $fkRules[(string)$rc['CONSTRAINT_NAME']] = [
+                'ref_table'   => (string)$rc['REFERENCED_TABLE_NAME'],
+                'delete_rule' => strtoupper((string)$rc['DELETE_RULE']),
+                'update_rule' => strtoupper((string)$rc['UPDATE_RULE']),
+            ];
+        }
+
+        $fkSignatures = [];
+        $kcuRes = $conn->query(
+            "SELECT CONSTRAINT_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME
+             FROM information_schema.KEY_COLUMN_USAGE
+             WHERE TABLE_SCHEMA = '$dbName' AND TABLE_NAME = '$tbl' AND REFERENCED_TABLE_NAME IS NOT NULL
+             ORDER BY CONSTRAINT_NAME, ORDINAL_POSITION"
+        );
+        while ($k = $kcuRes->fetch_assoc()) {
+            $cname = (string)$k['CONSTRAINT_NAME'];
+            $rule = $fkRules[$cname] ?? ['delete_rule' => 'UNKNOWN', 'update_rule' => 'UNKNOWN'];
+            $fkSignatures[] = sprintf(
+                '%s->%s.%s[ON_DELETE=%s,ON_UPDATE=%s]',
+                (string)$k['COLUMN_NAME'],
+                (string)$k['REFERENCED_TABLE_NAME'],
+                (string)$k['REFERENCED_COLUMN_NAME'],
+                $rule['delete_rule'],
+                $rule['update_rule']
+            );
+        }
+        sort($fkSignatures);
+
+        $schema[$tbl] = [
+            'columns' => $cols,
+            'pk'      => $pk,
+            'indexes' => $idxSignatures,
+            'fks'     => $fkSignatures,
         ];
     }
 
-    $fks = [];
-    $fkRes = $conn->query(
-        "SELECT CONSTRAINT_NAME, REFERENCED_TABLE_NAME, DELETE_RULE
-         FROM information_schema.REFERENTIAL_CONSTRAINTS
-         WHERE CONSTRAINT_SCHEMA = '$dbName' AND TABLE_NAME = 'complaints'"
-    );
-    while ($r = $fkRes->fetch_assoc()) {
-        $fks[(string)$r['REFERENCED_TABLE_NAME']] = [
-            'name' => (string)$r['CONSTRAINT_NAME'],
-            'rule' => strtoupper((string)$r['DELETE_RULE']),
-        ];
+    return $schema;
+}
+
+/**
+ * Compare two full database schema snapshots and return a list of material differences.
+ * Ignores ONLY auto-generated index/FK constraint names (compared by structural signature).
+ *
+ * @return string[]
+ */
+function compareDatabaseSchemas(array $expectedFresh, array $actualUpgraded): array {
+    $diffs = [];
+
+    $freshTables = array_keys($expectedFresh);
+    $upgTables = array_keys($actualUpgraded);
+    foreach (array_diff($freshTables, $upgTables) as $t) {
+        $diffs[] = "Missing table in upgraded schema: $t";
+    }
+    foreach (array_diff($upgTables, $freshTables) as $t) {
+        $diffs[] = "Unexpected extra table in upgraded schema: $t";
     }
 
-    $createRow = $conn->query('SHOW CREATE TABLE complaints')->fetch_row();
-    return ['cols' => $cols, 'fks' => $fks, 'ddl' => (string)($createRow[1] ?? '')];
+    foreach (array_intersect($freshTables, $upgTables) as $tbl) {
+        $f = $expectedFresh[$tbl];
+        $u = $actualUpgraded[$tbl];
+
+        // Columns (by name, checking type, nullability, default, extra)
+        foreach (array_diff(array_keys($f['columns']), array_keys($u['columns'])) as $c) {
+            $diffs[] = "$tbl.$c missing in upgraded schema";
+        }
+        foreach (array_diff(array_keys($u['columns']), array_keys($f['columns'])) as $c) {
+            $diffs[] = "$tbl.$c unexpected extra column in upgraded schema";
+        }
+        foreach (array_intersect(array_keys($f['columns']), array_keys($u['columns'])) as $c) {
+            foreach (['type', 'nullable', 'default', 'extra'] as $attr) {
+                if ($f['columns'][$c][$attr] !== $u['columns'][$c][$attr]) {
+                    $diffs[] = "$tbl.$c $attr mismatch: fresh='{$f['columns'][$c][$attr]}' vs upgraded='{$u['columns'][$c][$attr]}'";
+                }
+            }
+        }
+
+        // Primary key
+        if ($f['pk'] !== $u['pk']) {
+            $diffs[] = "$tbl PK mismatch: fresh=" . implode(',', $f['pk']) . ' vs upgraded=' . implode(',', $u['pk']);
+        }
+
+        // Foreign keys
+        if ($f['fks'] !== $u['fks']) {
+            $diffs[] = "$tbl FK mismatch: fresh=[" . implode('; ', $f['fks']) . '] vs upgraded=[' . implode('; ', $u['fks']) . ']';
+        }
+
+        // Indexes & unique constraints (every index/unique in fresh must exist in upgraded and vice versa)
+        // Note: InnoDB automatically creates an index on FK columns (e.g. INDEX:category_id, INDEX:user_id),
+        // which may be satisfied either by a single-column index or a leftmost composite index (e.g. user_id,status).
+        $fIdx = $f['indexes'];
+        $uIdx = $u['indexes'];
+        foreach (array_diff($fIdx, $uIdx) as $missingIdx) {
+            $diffs[] = "$tbl missing index/unique in upgraded schema: $missingIdx";
+        }
+        foreach (array_diff($uIdx, $fIdx) as $extraIdx) {
+            // Documented intentional exception: InnoDB auto-creates INDEX:user_id when re-adding a FK after migration 004
+            if ($tbl === 'complaints' && $extraIdx === 'INDEX:user_id') {
+                continue;
+            }
+            $diffs[] = "$tbl unexpected extra index/unique in upgraded schema: $extraIdx";
+        }
+    }
+
+    return $diffs;
 }
 
 $adminConn = new mysqli(DB_HOST, DB_USER, DB_PASS, '', DB_PORT);
 $serverVer = (string)$adminConn->server_info;
-echo "Running Schema Parity & Migration 007 tests on $serverVer (port " . DB_PORT . ")...\n";
+echo "Running Full 8-Table Schema Parity & Migration 007 tests on $serverVer (port " . DB_PORT . ")...\n";
 
 $schemaRaw = (string)file_get_contents(PROJECT_ROOT . '/database.sql');
 $freshSql = (string)preg_replace('/CREATE DATABASE IF NOT EXISTS swsc_cmp_db[\s\S]*?USE swsc_cmp_db;/', '', $schemaRaw);
@@ -111,6 +280,7 @@ $dbs = [
     'part1'   => 'swsc_sp_part_nofk',
     'part2'   => 'swsc_sp_part_nullok',
     'badnull' => 'swsc_sp_badnull',
+    'dupfk'   => 'swsc_sp_dupfk',
 ];
 
 try {
@@ -119,19 +289,22 @@ try {
         $adminConn->query("CREATE DATABASE `$d` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
     }
 
-    // 1. Fresh install + Migration 007 x2 (must be pure no-op preserving original constraint)
+    // 1. Fresh install + all migrations 001..007 x2 (must be pure no-op on category FK)
     $cFresh = new mysqli(DB_HOST, DB_USER, DB_PASS, $dbs['fresh'], DB_PORT);
     spAssert(runSqlScript($cFresh, $freshSql), 'Fresh database.sql imported cleanly');
-    $freshBefore = getComplaintsSchemaSummary($cFresh, $dbs['fresh']);
-    spAssert(runSqlScript($cFresh, $mig007Sql), 'Migration 007 run #1 on fresh DB succeeds');
-    spAssert(runSqlScript($cFresh, $mig007Sql), 'Migration 007 run #2 on fresh DB succeeds (idempotent)');
-    $freshAfter = getComplaintsSchemaSummary($cFresh, $dbs['fresh']);
-    spAssert(
-        $freshAfter['cols']['category_id']['nullable'] === 'NO'
-        && $freshAfter['fks']['categories']['rule'] === 'RESTRICT'
-        && $freshAfter['fks']['categories']['name'] === $freshBefore['fks']['categories']['name'],
-        'Fresh DB keeps NOT NULL + ON DELETE RESTRICT without unnecessary constraint replacement'
-    );
+    $freshBeforeFk = (string)$cFresh->query("SELECT CONSTRAINT_NAME FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA='{$dbs['fresh']}' AND TABLE_NAME='complaints' AND REFERENCED_TABLE_NAME='categories'")->fetch_assoc()['CONSTRAINT_NAME'];
+    $freshAllMigOk = true;
+    foreach ([1, 2] as $pass) {
+        foreach ($migFiles as $mf) {
+            if (!runSqlScript($cFresh, (string)file_get_contents($mf))) {
+                $freshAllMigOk = false;
+            }
+        }
+    }
+    spAssert($freshAllMigOk, 'Fresh DB followed by all migrations 001-007 x2 succeeds');
+    $freshAfterFk = (string)$cFresh->query("SELECT CONSTRAINT_NAME FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA='{$dbs['fresh']}' AND TABLE_NAME='complaints' AND REFERENCED_TABLE_NAME='categories'")->fetch_assoc()['CONSTRAINT_NAME'];
+    spAssert($freshAfterFk === $freshBeforeFk, 'Fresh DB preserves original category FK constraint without unnecessary replacement');
+    $freshSnap = snapshotDatabaseSchema($cFresh, $dbs['fresh']);
 
     // 2. Legacy MariaDB 10.4 schema (custom FK names, SET NULL category, CASCADE user) -> 001..007 x2
     $cLeg = new mysqli(DB_HOST, DB_USER, DB_PASS, $dbs['legacy'], DB_PORT);
@@ -171,38 +344,47 @@ try {
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         INSERT INTO users (full_name, email, password, role) VALUES ('Admin', 'a@t.local', '$pwHash', 'admin'), ('Stu', 's@t.local', '$pwHash', 'student');
         INSERT INTO categories (category_name) VALUES ('Wi-Fi / Internet'), ('Unused Category');
-        INSERT INTO complaints (tracking_id, user_id, category_id, title, description) VALUES ('CMP-001', 2, 1, 'Legacy Row', 'Legacy desc');
+        INSERT INTO complaints (tracking_id, user_id, category_id, title, description) VALUES
+            ('CMP-001', 2, 1, 'Legacy Row 1', 'Legacy desc 1'),
+            ('CMP-002', 2, 1, 'Legacy Row 2', 'Legacy desc 2'),
+            ('CMP-003', 2, 1, 'Legacy Row 3', 'Legacy desc 3');
     ";
-    spAssert(runSqlScript($cLeg, $legacySchema), 'Legacy 10.4 schema with custom SET NULL category FK created');
-    $legOk1 = true;
-    foreach ($migFiles as $mf) {
-        if (!runSqlScript($cLeg, (string)file_get_contents($mf))) {
-            $legOk1 = false;
-            echo "    FAILED migration pass 1: " . basename($mf) . "\n";
+    spAssert(runSqlScript($cLeg, $legacySchema), 'Legacy 10.4 schema with custom SET NULL category FK & 3 complaints created');
+    $legOk = true;
+    foreach ([1, 2] as $pass) {
+        foreach ($migFiles as $mf) {
+            if (!runSqlScript($cLeg, (string)file_get_contents($mf))) {
+                $legOk = false;
+                echo "    FAILED migration pass $pass: " . basename($mf) . "\n";
+            }
         }
     }
-    $legOk2 = true;
-    foreach ($migFiles as $mf) {
-        if (!runSqlScript($cLeg, (string)file_get_contents($mf))) {
-            $legOk2 = false;
-            echo "    FAILED migration pass 2: " . basename($mf) . "\n";
-        }
-    }
-    spAssert($legOk1 && $legOk2, 'Migrations 001-007 execute cleanly twice (idempotent) on legacy 10.4 schema');
-    $legSummary = getComplaintsSchemaSummary($cLeg, $dbs['legacy']);
-    spAssert(
-        $legSummary['cols']['category_id']['nullable'] === $freshAfter['cols']['category_id']['nullable']
-        && $legSummary['fks']['categories']['rule'] === $freshAfter['fks']['categories']['rule']
-        && $legSummary['cols']['user_id']['nullable'] === $freshAfter['cols']['user_id']['nullable']
-        && $legSummary['fks']['users']['rule'] === $freshAfter['fks']['users']['rule']
-        && $legSummary['cols']['tracking_token']['nullable'] === $freshAfter['cols']['tracking_token']['nullable'],
-        'Upgraded legacy DB matches fresh database.sql on all nullability & FK delete rules (SHOW CREATE TABLE parity)'
-    );
-    $legCounts = $cLeg->query("SELECT (SELECT COUNT(*) FROM complaints) AS c, (SELECT COUNT(*) FROM categories) AS cat, (SELECT category_id FROM complaints WHERE tracking_id='CMP-001') AS cid")->fetch_assoc();
-    spAssert((int)$legCounts['c'] === 1 && (int)$legCounts['cat'] === 2 && (int)$legCounts['cid'] === 1, 'Legacy upgrade preserves complaints, categories, and category associations');
+    spAssert($legOk, 'Migrations 001-007 execute cleanly twice (idempotent) on legacy 10.4 schema');
 
-    // Behavioral parity test: deleting referenced category MUST be blocked (errno 1451) on BOTH fresh & upgraded!
-    $cFresh->query("INSERT INTO complaints (tracking_id, tracking_token, user_id, category_id, title, description) VALUES ('CMP-F1', '11111111111111111111111111111111', 1, 1, 'Fresh Ref', 'desc')");
+    // Full 8-table structural parity comparison (tables, columns, types, nullability, defaults, PKs, FKs, indexes, uniques)
+    $legSnap = snapshotDatabaseSchema($cLeg, $dbs['legacy']);
+    $diffs = compareDatabaseSchemas($freshSnap, $legSnap);
+    if (count($diffs) > 0) {
+        foreach ($diffs as $d) {
+            echo "    DIFF: $d\n";
+        }
+    }
+    spAssert(count($diffs) === 0, 'Full 8-table structural parity (columns, types, nullability, defaults, PKs, FKs, delete/update rules, indexes, uniques): 0 material diffs');
+
+    // Negative mutation proof: comparator MUST fail when a material difference exists
+    $mutatedSnap = $legSnap;
+    $mutatedSnap['complaints']['fks'] = array_map(
+        fn(string $fk): string => str_replace('ON_DELETE=RESTRICT', 'ON_DELETE=SET NULL', $fk),
+        $mutatedSnap['complaints']['fks']
+    );
+    $mutDiffs = compareDatabaseSchemas($freshSnap, $mutatedSnap);
+    spAssert(count($mutDiffs) > 0, 'Negative proof: schema comparator FAILS when ON DELETE RESTRICT drifts to SET NULL');
+
+    // Multi-complaint category deletion test (3 complaints referencing category 1)
+    $cFresh->query("INSERT INTO complaints (tracking_id, tracking_token, user_id, category_id, title, description) VALUES
+        ('CMP-F1', '11111111111111111111111111111111', 1, 1, 'Fresh Ref 1', 'desc'),
+        ('CMP-F2', '11111111111111111111111111111112', 1, 1, 'Fresh Ref 2', 'desc'),
+        ('CMP-F3', '11111111111111111111111111111113', 1, 1, 'Fresh Ref 3', 'desc')");
     $freshBlocked = false;
     try {
         $cFresh->query('DELETE FROM categories WHERE category_id = 1');
@@ -215,66 +397,61 @@ try {
     } catch (\mysqli_sql_exception $e) {
         $legBlocked = ($e->getCode() === 1451);
     }
-    spAssert($freshBlocked && $legBlocked, 'Deleting referenced category blocked with errno 1451 (ON DELETE RESTRICT) on BOTH fresh and upgraded DBs');
+    $legRefCount = (int)$cLeg->query('SELECT COUNT(*) AS c FROM complaints WHERE category_id = 1')->fetch_assoc()['c'];
+    spAssert($freshBlocked && $legBlocked && $legRefCount === 3, 'Deleting category referenced by multiple complaints (3 rows) blocked with errno 1451 on BOTH fresh & upgraded DBs');
 
-    $cFresh->query("DELETE FROM categories WHERE category_id = 6");
-    $cLeg->query("DELETE FROM categories WHERE category_id = 2");
-    spAssert($cFresh->affected_rows === 1 && $cLeg->affected_rows === 1, 'Deleting unreferenced category succeeds cleanly on BOTH fresh and upgraded DBs');
+    $cFresh->query('DELETE FROM categories WHERE category_id = 6');
+    $cLeg->query('DELETE FROM categories WHERE category_id = 2');
+    spAssert($cFresh->affected_rows === 1 && $cLeg->affected_rows === 1, 'Deleting unreferenced category succeeds cleanly on BOTH fresh & upgraded DBs');
 
-    // 3. Previously migrated 001..006 schema (live swsc_cmp_db shape: complaints_ibfk_2 SET NULL, category_id NULL) -> 007 x2
+    // 3. Previously migrated 001..006 DB -> 007 x2
     $cM6 = new mysqli(DB_HOST, DB_USER, DB_PASS, $dbs['mig006'], DB_PORT);
     runSqlScript($cM6, $freshSql);
-    // Revert category FK to pre-007 legacy SET NULL shape
-    $pre007Fk = $freshBefore['fks']['categories']['name'];
-    $cM6->query("ALTER TABLE complaints DROP FOREIGN KEY `$pre007Fk`");
-    $cM6->query("ALTER TABLE complaints MODIFY COLUMN category_id INT DEFAULT NULL");
-    $cM6->query("ALTER TABLE complaints ADD CONSTRAINT complaints_ibfk_2 FOREIGN KEY (category_id) REFERENCES categories(category_id) ON DELETE SET NULL");
+    $cM6->query("ALTER TABLE complaints DROP FOREIGN KEY `$freshBeforeFk`");
+    $cM6->query('ALTER TABLE complaints MODIFY COLUMN category_id INT DEFAULT NULL');
+    $cM6->query('ALTER TABLE complaints ADD CONSTRAINT complaints_ibfk_2 FOREIGN KEY (category_id) REFERENCES categories(category_id) ON DELETE SET NULL');
     $cM6->query("INSERT INTO complaints (tracking_id, tracking_token, user_id, category_id, title, description) VALUES ('CMP-M6', '22222222222222222222222222222222', 1, 2, 'Pre-007 Row', 'desc')");
     spAssert(runSqlScript($cM6, $mig007Sql) && runSqlScript($cM6, $mig007Sql), 'Migration 007 x2 succeeds on previously migrated 001-006 DB');
-    $m6Summary = getComplaintsSchemaSummary($cM6, $dbs['mig006']);
-    spAssert(
-        $m6Summary['cols']['category_id']['nullable'] === 'NO' && $m6Summary['fks']['categories']['rule'] === 'RESTRICT',
-        'Previously migrated 001-006 DB normalized to NOT NULL + ON DELETE RESTRICT'
-    );
+    $m6Diffs = compareDatabaseSchemas($freshSnap, snapshotDatabaseSchema($cM6, $dbs['mig006']));
+    spAssert(count($m6Diffs) === 0, 'Previously migrated 001-006 DB reaches full 8-table parity after Migration 007');
 
-    // 4a. Partially migrated schema: nullable category_id with NO category FK at all
+    // 4a. Simulated partial DDL failure (MariaDB implicit commit after dropping legacy FK, before NOT NULL + RESTRICT FK)
     $cP1 = new mysqli(DB_HOST, DB_USER, DB_PASS, $dbs['part1'], DB_PORT);
     runSqlScript($cP1, $freshSql);
-    $cP1->query("ALTER TABLE complaints DROP FOREIGN KEY `$pre007Fk`");
-    $cP1->query("ALTER TABLE complaints MODIFY COLUMN category_id INT DEFAULT NULL");
-    spAssert(runSqlScript($cP1, $mig007Sql) && runSqlScript($cP1, $mig007Sql), 'Migration 007 x2 repairs partially migrated DB missing category FK');
-    $p1Summary = getComplaintsSchemaSummary($cP1, $dbs['part1']);
-    spAssert($p1Summary['cols']['category_id']['nullable'] === 'NO' && $p1Summary['fks']['categories']['rule'] === 'RESTRICT', 'Partially migrated DB (no FK) normalized to NOT NULL + RESTRICT');
+    $cP1->query("ALTER TABLE complaints DROP FOREIGN KEY `$freshBeforeFk`");
+    $cP1->query('ALTER TABLE complaints MODIFY COLUMN category_id INT DEFAULT NULL');
+    // At this exact point, legacy FK was dropped & implicitly committed, simulating crash mid-007
+    spAssert(runSqlScript($cP1, $mig007Sql) && runSqlScript($cP1, $mig007Sql), 'Simulated partial DDL failure recovery: re-running Migration 007 detects missing FK & completes cleanly');
+    $p1Diffs = compareDatabaseSchemas($freshSnap, snapshotDatabaseSchema($cP1, $dbs['part1']));
+    spAssert(count($p1Diffs) === 0, 'Recovered partial-DDL DB achieves full 8-table parity');
 
     // 4b. Partially migrated schema: nullable category_id WITH existing RESTRICT FK
     $cP2 = new mysqli(DB_HOST, DB_USER, DB_PASS, $dbs['part2'], DB_PORT);
     runSqlScript($cP2, $freshSql);
-    $cP2->query("ALTER TABLE complaints MODIFY COLUMN category_id INT DEFAULT NULL");
-    spAssert(runSqlScript($cP2, $mig007Sql) && runSqlScript($cP2, $mig007Sql), 'Migration 007 x2 repairs partially migrated DB with nullable RESTRICT column');
-    $p2Summary = getComplaintsSchemaSummary($cP2, $dbs['part2']);
-    spAssert(
-        $p2Summary['cols']['category_id']['nullable'] === 'NO'
-        && $p2Summary['fks']['categories']['rule'] === 'RESTRICT'
-        && $p2Summary['fks']['categories']['name'] === $pre007Fk,
-        'Partially migrated DB (nullable RESTRICT) becomes NOT NULL without unnecessarily dropping RESTRICT FK'
-    );
+    $cP2->query('ALTER TABLE complaints MODIFY COLUMN category_id INT DEFAULT NULL');
+    spAssert(runSqlScript($cP2, $mig007Sql) && runSqlScript($cP2, $mig007Sql), 'Partially migrated DB (nullable RESTRICT) normalized cleanly without dropping RESTRICT FK');
+    $p2FkName = (string)$cP2->query("SELECT CONSTRAINT_NAME FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA='{$dbs['part2']}' AND TABLE_NAME='complaints' AND REFERENCED_TABLE_NAME='categories'")->fetch_assoc()['CONSTRAINT_NAME'];
+    spAssert($p2FkName === $freshBeforeFk && count(compareDatabaseSchemas($freshSnap, snapshotDatabaseSchema($cP2, $dbs['part2']))) === 0, 'Partially migrated nullable RESTRICT DB achieves full parity preserving original FK');
 
-    // 5. Fail-safe abort when NULL category_id row exists (existing FK & complaint MUST remain untouched!)
+    // 5. Fail-safe abort on NULL category_id row (zero DDL executed, existing FK & row preserved)
     $cBad = new mysqli(DB_HOST, DB_USER, DB_PASS, $dbs['badnull'], DB_PORT);
     runSqlScript($cBad, $freshSql);
-    $cBad->query("ALTER TABLE complaints DROP FOREIGN KEY `$pre007Fk`");
-    $cBad->query("ALTER TABLE complaints MODIFY COLUMN category_id INT DEFAULT NULL");
-    $cBad->query("ALTER TABLE complaints ADD CONSTRAINT legacy_setnull_keep FOREIGN KEY (category_id) REFERENCES categories(category_id) ON DELETE SET NULL");
+    $cBad->query("ALTER TABLE complaints DROP FOREIGN KEY `$freshBeforeFk`");
+    $cBad->query('ALTER TABLE complaints MODIFY COLUMN category_id INT DEFAULT NULL');
+    $cBad->query('ALTER TABLE complaints ADD CONSTRAINT legacy_setnull_keep FOREIGN KEY (category_id) REFERENCES categories(category_id) ON DELETE SET NULL');
     $cBad->query("INSERT INTO complaints (tracking_id, tracking_token, user_id, category_id, title, description) VALUES ('CMP-NULL', '33333333333333333333333333333333', 1, NULL, 'Null Cat Row', 'desc')");
-    $abortedCleanly = !runSqlScript($cBad, $mig007Sql);
-    $badAfter = getComplaintsSchemaSummary($cBad, $dbs['badnull']);
-    $badRowCount = (int)$cBad->query('SELECT COUNT(*) AS c FROM complaints')->fetch_assoc()['c'];
-    spAssert(
-        $abortedCleanly
-        && $badAfter['fks']['categories']['name'] === 'legacy_setnull_keep'
-        && $badRowCount === 1,
-        'Migration 007 aborts safely when NULL category_id exists without dropping existing FK or deleting complaint'
-    );
+    $abortedNull = !runSqlScript($cBad, $mig007Sql);
+    $badFkAfter = (string)$cBad->query("SELECT CONSTRAINT_NAME FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA='{$dbs['badnull']}' AND TABLE_NAME='complaints' AND REFERENCED_TABLE_NAME='categories'")->fetch_assoc()['CONSTRAINT_NAME'];
+    $badCnt = (int)$cBad->query('SELECT COUNT(*) AS c FROM complaints')->fetch_assoc()['c'];
+    spAssert($abortedNull && $badFkAfter === 'legacy_setnull_keep' && $badCnt === 1, 'Migration 007 aborts safely on NULL category_id without dropping existing FK or losing rows');
+
+    // 6. Fail-safe abort on unsupported schema state (multiple duplicate category FKs)
+    $cDup = new mysqli(DB_HOST, DB_USER, DB_PASS, $dbs['dupfk'], DB_PORT);
+    runSqlScript($cDup, $freshSql);
+    $cDup->query('ALTER TABLE complaints ADD CONSTRAINT dup_extra_cat_fk FOREIGN KEY (category_id) REFERENCES categories(category_id) ON DELETE RESTRICT');
+    $abortedDup = !runSqlScript($cDup, $mig007Sql);
+    $dupFkCnt = (int)$cDup->query("SELECT COUNT(*) AS c FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA='{$dbs['dupfk']}' AND TABLE_NAME='complaints' AND REFERENCED_TABLE_NAME='categories'")->fetch_assoc()['c'];
+    spAssert($abortedDup && $dupFkCnt === 2, 'Migration 007 aborts safely on unsupported schema state (duplicate category FKs) without altering schema');
 
     $cFresh->close();
     $cLeg->close();
@@ -282,6 +459,7 @@ try {
     $cP1->close();
     $cP2->close();
     $cBad->close();
+    $cDup->close();
 } finally {
     foreach ($dbs as $d) {
         try {
@@ -291,5 +469,5 @@ try {
     $adminConn->close();
 }
 
-echo "\nSchema Parity & Migration 007 summary: PASSED=$passed FAILED=$failed\n";
+echo "\nFull 8-Table Schema Parity & Migration 007 summary: PASSED=$passed FAILED=$failed\n";
 exit($failed > 0 ? 1 : 0);

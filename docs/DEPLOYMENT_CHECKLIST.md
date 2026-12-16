@@ -175,6 +175,12 @@ chmod 0750 /var/lib/swsc_cmp/uploads && find /var/lib/swsc_cmp/uploads -type f -
 php scripts/preflight.php --strict-production
 ```
 
+### Recovery After Partial Migration Failure (MariaDB Implicit DDL Commit)
+Because MariaDB/MySQL `ALTER TABLE` statements implicitly commit and cannot be rolled back inside a transaction:
+1. If a migration aborts during a pre-DDL validation check (e.g., `MIGRATION_007_ABORTED_NULL_OR_ORPHANED_CATEGORY_ID_IN_COMPLAINTS`), **no schema change occurred** — fix the reported data/constraint condition and re-run the migration.
+2. If a migration is interrupted mid-DDL (e.g., after dropping an old foreign key and before adding the replacement), re-run the idempotent migration script to finish resuming to canonical parity and run post-execution verification, **or** restore the verified pre-migration SQL backup (`mysql -u <MIGRATOR_USER> -p <DB_NAME> < swsc_db_<TS>.sql`) after checksum validation.
+3. Encrypt all off-host backups at rest (e.g., `gpg --symmetric --cipher-algo AES256` or KMS-encrypted object storage) with a minimum 30-day daily / 12-month monthly retention policy.
+
 > **Verification Status**: A full automated disposable backup/restoration drill (`tests/unit/backup_restore_test.php`) verified `mysqldump` → fresh DB restore + private attachment restore with exact row counts, `ON DELETE SET NULL` FK preservation, privacy-field separation, byte-for-byte SHA-256 attachment integrity, `finfo` MIME validation, and ownership resolution (**27/27 PASS**). You must still perform a restoration test on your actual production backup target after go-live.
 
 ---
