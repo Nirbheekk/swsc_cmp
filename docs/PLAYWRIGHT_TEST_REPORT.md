@@ -10,7 +10,7 @@
 | Metric | Count |
 |---|---|
 | **PHP Syntax Lint (`php -l`, strict `E_ALL`)** | **39 / 39 PASS (0 errors, 0 warnings under PHP 8.5.13 & PHP 8.6.0)** |
-| **Schema Parity & Migration 007 (`tests/unit/schema_parity_test.php`)** | **17 / 17 PASS on MariaDB 11.8.10 LTS & 17 / 17 PASS on MariaDB 11.4.14 LTS** |
+| **Schema Parity & Migration 007 (`tests/unit/schema_parity_test.php`)** | **30 / 30 PASS on MariaDB 11.8.10 LTS & 30 / 30 PASS on MariaDB 11.4.14 LTS** |
 | **PHP Security & Reset Unit Tests (`tests/unit/security_unit_tests.php`)** | **55 / 55 PASS across all 4 PHP 8.5/8.6 × MariaDB 11.8/11.4 cells** |
 | **Preflight DB Privilege Tests (`tests/unit/preflight_privilege_tests.php`)** | **30 / 30 PASS across all 4 PHP 8.5/8.6 × MariaDB 11.8/11.4 cells** |
 | **Disposable Backup/Restore & Upload Migrator Drill (`tests/unit/backup_restore_test.php`)** | **27 / 27 PASS across all 4 PHP 8.5/8.6 × MariaDB 11.8/11.4 cells** |

@@ -24,9 +24,9 @@ The production ZIP (`dist/swsc_cmp-production-FINAL.zip`) deliberately omits sec
    GRANT SELECT, INSERT, UPDATE, DELETE ON `swsc_cmp_db`.* TO 'swsc_app'@'localhost';
 
    -- 2. Separate temporary/controlled migration account (never configured in PHP web runtime)
-   --    Exact privileges needed by migrations 001-006:
-   --    SELECT/INSERT/UPDATE/DELETE (data backfills), CREATE/ALTER/INDEX/REFERENCES (tables, columns, FKs),
-   --    DROP (required by migration 004 when replacing a legacy ON DELETE CASCADE foreign key)
+   --    Exact privileges needed by migrations 001-007:
+   --    SELECT/INSERT/UPDATE/DELETE (data backfills & validation), CREATE/ALTER/INDEX/REFERENCES (tables, columns, FKs),
+   --    DROP (required by migrations 004 & 007 when replacing legacy foreign keys)
    CREATE USER 'swsc_migrator'@'localhost' IDENTIFIED BY '<strong-unique-migration-password>';
    GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, REFERENCES, DROP
      ON `swsc_cmp_db`.* TO 'swsc_migrator'@'localhost';
@@ -41,7 +41,7 @@ The production ZIP (`dist/swsc_cmp-production-FINAL.zip`) deliberately omits sec
 
 1. Place repository under `C:\xampp\htdocs\swsc_cmp` and start Apache + MariaDB.
 2. Confirm `AllowOverride All` on `C:/xampp/htdocs` in `httpd.conf`.
-3. Import `database.sql` for a fresh DB, or back up `swsc_cmp_db` and apply migrations `001` through `006` in order.
+3. Import `database.sql` for a fresh DB, or back up `swsc_cmp_db` and apply migrations `001` through `007` in order.
 4. For existing uploads under `uploads/`, run `php scripts/migrate_uploads_to_private.php --dry-run` then `php scripts/migrate_uploads_to_private.php`.
 5. Run verification:
    - `php -l` across all `.php` files
@@ -135,7 +135,8 @@ location ~ \.php$ {
     fastcgi_param SWSC_BASE_URL https://complaints.swsc.edu.np;
     fastcgi_param SWSC_UPLOAD_STORAGE_DIR /var/lib/swsc_cmp/uploads;
     fastcgi_param SWSC_SESSION_COOKIE_SECURE true;
-    fastcgi_pass unix:/run/php/php8.2-fpm.sock;
+    # Replace <VERSION> with your installed PHP-FPM socket version (e.g., /run/php/php8.5-fpm.sock for PHP 8.5.x)
+    fastcgi_pass unix:/run/php/php<VERSION>-fpm.sock;
 }
 ```
 

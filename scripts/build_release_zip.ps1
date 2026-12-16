@@ -132,10 +132,12 @@ try {
         }
     }
 
+    $fileCount = @($entries | Where-Object { -not $_.EndsWith('/') }).Count
     $sha256 = (Get-FileHash -Path $OutputPath -Algorithm SHA256).Hash.ToLowerInvariant()
     Write-Output "RELEASE_ZIP=$OutputPath"
     Write-Output "ARCHIVE_REF=$Ref ($shortSha)"
-    Write-Output "TOTAL_FILES=$($entries.Count)"
+    Write-Output "TOTAL_FILES=$fileCount"
+    Write-Output "TOTAL_ENTRIES=$($entries.Count)"
     Write-Output "SHA256=$sha256"
     Write-Output "VIOLATIONS=$($violations.Count)"
 

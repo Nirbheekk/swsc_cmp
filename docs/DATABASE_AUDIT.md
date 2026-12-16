@@ -92,22 +92,19 @@ All changes were implemented in two forward-only, idempotent migration scripts a
      ```
 
 ### `migrations/007_normalize_category_foreign_key.sql`
-- **Canonical Policy Decision**: `complaints.category_id INT NOT NULL` with `FOREIGN KEY (category_id) REFERENCES categories(category_id) ON DELETE RESTRICT`.
-  - **Rationale**: Every complaint requires a valid category on creation/edit (`validateCategoryExists()`), and institutional reporting/governance requires preserving category classifications rather than silently nulling them out on accidental category deletion. Deleting a category referenced by one or multiple complaints is blocked (`errno 1451`); deleting an unreferenced category succeeds cleanly.
-- **Safety, MariaDB Implicit-Commit Awareness & Partial-Failure Recovery**:
+- **Canonical Policy Decision**: `complaints.category_id INT NOT NULL` with `FOREIGN KEY (category_id) REFERENCES categories(category_id) ON DELETE RESTRICT ON UPDATE RESTRICT`.
+  - **Rationale**: Every complaint requires a valid category on creation/edit (`validateCategoryExists()`), and institutional reporting/governance requires preserving category classifications rather than silently nulling them out on accidental category deletion. Deleting a category referenced by one or multiple complaints is blocked (`errno 1451`); administrators must reassign complaints before deleting a referenced category. Deleting an unreferenced category is permitted.
+- **Safety, Exact Column-Mapped Verification & Partial-Failure Recovery**:
   - **No false transactional DDL claim**: MariaDB/MySQL `ALTER TABLE` statements implicitly commit and cannot be rolled back with `ROLLBACK`. Always take a verified backup before applying.
-  - Rejects unsupported schema states **before** any DDL (missing `complaints.category_id` column, missing `categories` table, or multiple duplicate category FKs).
-  - Validates existing data **before** any DDL: aborts cleanly without dropping existing FKs if any complaint has `NULL` or orphaned `category_id`.
-  - Dynamically discovers the actual category FK constraint name via single-table `information_schema.REFERENTIAL_CONSTRAINTS`.
-  - Pure no-op on fresh installs and already-normalized DBs (never drops an existing valid `RESTRICT` FK).
-  - Runs post-execution schema verification confirming `IS_NULLABLE = 'NO'` and `DELETE_RULE = 'RESTRICT'`.
-  - **Partial-failure recovery**: If execution is interrupted after dropping the legacy FK (Step 4) and before enforcing `NOT NULL` / adding `RESTRICT` (Steps 5–6), re-running `007_normalize_category_foreign_key.sql` detects the missing FK + nullable column and safely completes migration to canonical parity (or restore the pre-007 SQL backup).
-- **Verification (`tests/unit/schema_parity_test.php`, 17/17 PASS across all 4 PHP 8.5.13/8.6.0 × MariaDB 11.8.10/11.4.14 cells)**:
+  - Uses `information_schema.KEY_COLUMN_USAGE` together with `information_schema.REFERENTIAL_CONSTRAINTS` (scoped strictly to `DATABASE()` via single-table lookups) to verify the exact child/parent column mapping (`complaints.category_id -> categories.category_id`), integer type compatibility, `DELETE_RULE = 'RESTRICT'`, and `UPDATE_RULE = 'RESTRICT'`.
+  - Rejects unsupported or ambiguous schema states **before** any DDL without dropping unrelated constraints: missing `complaints.category_id`, missing `categories.category_id`, incompatible column types, composite FKs, FKs on `complaints.category_id` targeting the wrong table/column, unrelated `complaints` columns referencing `categories`, multiple duplicate category FKs, and `NULL` or orphaned `category_id` rows.
+  - Pure no-op on fresh installs and already-normalized DBs regardless of constraint name (never drops an existing valid `RESTRICT`/`RESTRICT` FK).
+  - Runs independent post-DDL verification asserting `IS_NULLABLE = 'NO'`, exactly 1 single-column `complaints.category_id -> categories.category_id` FK, `DELETE_RULE = 'RESTRICT'`, `UPDATE_RULE = 'RESTRICT'`, and 0 unexpected category-related FKs.
+  - **Partial-failure recovery**: If execution is interrupted after dropping the legacy FK (Step 4) and before enforcing `NOT NULL` / adding `RESTRICT` (Steps 5–6), re-running `007_normalize_category_foreign_key.sql` detects the partial state and safely completes migration to canonical parity (or restore the pre-007 SQL backup).
+- **Verification (`tests/unit/schema_parity_test.php`, 30/30 PASS across all 4 PHP 8.5.13/8.6.0 × MariaDB 11.8.10/11.4.14 cells)**:
   - Full 8-table structural comparator (tables, columns, types, nullability, defaults, `EXTRA`, primary keys, foreign keys, referenced columns, delete/update rules, indexes, and unique constraints): **0 material diffs** between fresh `database.sql` and legacy 10.4 + `001`–`007` ×2 (ignoring only InnoDB's auto-created `INDEX:user_id` on migrated `complaints`).
-  - Negative mutation proof: comparator **FAILS** when `ON DELETE RESTRICT` drifts to `ON DELETE SET NULL`.
-  - Simulated partial DDL failure (interrupted after dropping legacy FK) -> re-run `007` recovers cleanly to 0 diffs.
-  - Multi-complaint category deletion (3 complaints referencing category 1): blocked with `errno 1451` on both fresh & upgraded DBs; unreferenced category deletion succeeds.
-  - Fail-safe abort tests: `category_id = NULL` and duplicate category FKs both abort cleanly before any DDL runs.
+  - Critical negative proofs: unrelated column referencing `categories`, wrong referenced column (`categories.alt_key`), composite FK, duplicate category FKs, NULL `category_id`, orphaned `category_id`, missing columns, and incompatible column types all abort safely before any DDL; wrong `DELETE_RULE` (`CASCADE`) and wrong `UPDATE_RULE` (`CASCADE`) are cleanly normalized; arbitrary valid FK constraint names are preserved untouched; comparator mutation proof confirms drift detection fails loudly.
+  - Simulated partial DDL failure (interrupted after dropping legacy FK) -> re-run `007` recovers cleanly to 0 diffs; multi-complaint category deletion (3 rows) blocked (`errno 1451`) on both fresh & upgraded DBs.
   - Live `swsc_cmp_db`: untouched per safety rules; apply `007` during staging/production upgrade window after backup.
 - **Rollback**: Restore pre-007 SQL backup (or manually drop `fk_complaints_category_restrict`, set `category_id INT DEFAULT NULL`, and re-add `ON DELETE SET NULL`).
 

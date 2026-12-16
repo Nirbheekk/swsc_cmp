@@ -54,20 +54,29 @@ function spAssert(bool $cond, string $label): void {
     }
 }
 
-function runSqlScript(mysqli $conn, string $sql): bool {
+/**
+ * Execute a multi-statement SQL script and return ['ok' => bool, 'error' => string].
+ *
+ * @return array{ok: bool, error: string}
+ */
+function runSqlScriptDetailed(mysqli $conn, string $sql): array {
     try {
         if (!$conn->multi_query($sql)) {
-            return false;
+            return ['ok' => false, 'error' => (string)$conn->error];
         }
         do {
             if ($res = $conn->store_result()) {
                 $res->free();
             }
         } while ($conn->more_results() && $conn->next_result());
-        return true;
+        return ['ok' => true, 'error' => ''];
     } catch (\mysqli_sql_exception $e) {
-        return false;
+        return ['ok' => false, 'error' => $e->getMessage()];
     }
+}
+
+function runSqlScript(mysqli $conn, string $sql): bool {
+    return runSqlScriptDetailed($conn, $sql)['ok'];
 }
 
 function normalizeDefault(?string $val): string {
@@ -274,13 +283,23 @@ sort($migFiles);
 $mig007Sql = (string)file_get_contents(PROJECT_ROOT . '/migrations/007_normalize_category_foreign_key.sql');
 
 $dbs = [
-    'fresh'   => 'swsc_sp_fresh',
-    'legacy'  => 'swsc_sp_legacy',
-    'mig006'  => 'swsc_sp_mig006',
-    'part1'   => 'swsc_sp_part_nofk',
-    'part2'   => 'swsc_sp_part_nullok',
-    'badnull' => 'swsc_sp_badnull',
-    'dupfk'   => 'swsc_sp_dupfk',
+    'fresh'     => 'swsc_sp_fresh',
+    'legacy'    => 'swsc_sp_legacy',
+    'mig006'    => 'swsc_sp_mig006',
+    'part1'     => 'swsc_sp_part_nofk',
+    'part2'     => 'swsc_sp_part_nullok',
+    'badnull'   => 'swsc_sp_badnull',
+    'dupfk'     => 'swsc_sp_dupfk',
+    'arbname'   => 'swsc_sp_arbname',
+    'unrelcol'  => 'swsc_sp_unrelcol',
+    'wrongref'  => 'swsc_sp_wrongref',
+    'compfk'    => 'swsc_sp_compfk',
+    'baddel'    => 'swsc_sp_baddel',
+    'badupd'    => 'swsc_sp_badupd',
+    'orphan'    => 'swsc_sp_orphan',
+    'misschild' => 'swsc_sp_misschild',
+    'missparent'=> 'swsc_sp_missparent',
+    'badtype'   => 'swsc_sp_badtype',
 ];
 
 try {
@@ -449,9 +468,106 @@ try {
     $cDup = new mysqli(DB_HOST, DB_USER, DB_PASS, $dbs['dupfk'], DB_PORT);
     runSqlScript($cDup, $freshSql);
     $cDup->query('ALTER TABLE complaints ADD CONSTRAINT dup_extra_cat_fk FOREIGN KEY (category_id) REFERENCES categories(category_id) ON DELETE RESTRICT');
-    $abortedDup = !runSqlScript($cDup, $mig007Sql);
+    $dupRes = runSqlScriptDetailed($cDup, $mig007Sql);
     $dupFkCnt = (int)$cDup->query("SELECT COUNT(*) AS c FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA='{$dbs['dupfk']}' AND TABLE_NAME='complaints' AND REFERENCED_TABLE_NAME='categories'")->fetch_assoc()['c'];
-    spAssert($abortedDup && $dupFkCnt === 2, 'Migration 007 aborts safely on unsupported schema state (duplicate category FKs) without altering schema');
+    spAssert(!$dupRes['ok'] && stripos($dupRes['error'], 'M007_ERR_MULTIPLE_CATEGORY_FKS') !== false && $dupFkCnt === 2, 'Migration 007 aborts safely on multiple category FKs without altering any FK');
+
+    // 7. Arbitrary valid FK name (already NOT NULL + RESTRICT/RESTRICT) -> pure no-op preserving custom name
+    $cArb = new mysqli(DB_HOST, DB_USER, DB_PASS, $dbs['arbname'], DB_PORT);
+    runSqlScript($cArb, $freshSql);
+    $cArb->query("ALTER TABLE complaints DROP FOREIGN KEY `$freshBeforeFk`");
+    $cArb->query('ALTER TABLE complaints ADD CONSTRAINT arbitrary_valid_cat_fk FOREIGN KEY (category_id) REFERENCES categories(category_id) ON DELETE RESTRICT ON UPDATE RESTRICT');
+    spAssert(runSqlScript($cArb, $mig007Sql) && runSqlScript($cArb, $mig007Sql), 'Migration 007 x2 succeeds on valid category FK with arbitrary constraint name');
+    $arbFkAfter = (string)$cArb->query("SELECT CONSTRAINT_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA='{$dbs['arbname']}' AND TABLE_NAME='complaints' AND COLUMN_NAME='category_id' AND REFERENCED_TABLE_NAME='categories'")->fetch_assoc()['CONSTRAINT_NAME'];
+    spAssert($arbFkAfter === 'arbitrary_valid_cat_fk', 'Arbitrary valid FK constraint name preserved without unnecessary drop/re-add');
+
+    // 8. CRITICAL NEGATIVE TEST: Unrelated complaints column referencing categories -> rejected without dropping unrelated FK!
+    $cUnrel = new mysqli(DB_HOST, DB_USER, DB_PASS, $dbs['unrelcol'], DB_PORT);
+    runSqlScript($cUnrel, $freshSql);
+    $cUnrel->query("ALTER TABLE complaints DROP FOREIGN KEY `$freshBeforeFk`");
+    $cUnrel->query('ALTER TABLE complaints ADD COLUMN alt_category_id INT DEFAULT NULL');
+    $cUnrel->query('ALTER TABLE complaints ADD CONSTRAINT fk_unrelated_alt_cat FOREIGN KEY (alt_category_id) REFERENCES categories(category_id) ON DELETE SET NULL');
+    $unrelRes = runSqlScriptDetailed($cUnrel, $mig007Sql);
+    $unrelKept = (int)$cUnrel->query("SELECT COUNT(*) AS c FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA='{$dbs['unrelcol']}' AND TABLE_NAME='complaints' AND CONSTRAINT_NAME='fk_unrelated_alt_cat'")->fetch_assoc()['c'];
+    spAssert(
+        !$unrelRes['ok'] && stripos($unrelRes['error'], 'M007_ERR_UNRELATED_COL_REFS_CATEGORIES') !== false && $unrelKept === 1,
+        'CRITICAL NEGATIVE: Unrelated complaints column referencing categories is rejected and NOT mistaken or dropped'
+    );
+
+    // 9. CRITICAL NEGATIVE TEST: Correct child column (category_id), WRONG referenced column (categories.alt_key) -> rejected!
+    $cWref = new mysqli(DB_HOST, DB_USER, DB_PASS, $dbs['wrongref'], DB_PORT);
+    runSqlScript($cWref, $freshSql);
+    $cWref->query("ALTER TABLE complaints DROP FOREIGN KEY `$freshBeforeFk`");
+    $cWref->query('ALTER TABLE categories ADD COLUMN alt_key INT DEFAULT NULL, ADD UNIQUE KEY uq_cat_alt_key (alt_key)');
+    $cWref->query('ALTER TABLE complaints ADD CONSTRAINT fk_wrong_ref_col FOREIGN KEY (category_id) REFERENCES categories(alt_key) ON DELETE RESTRICT');
+    $wrefRes = runSqlScriptDetailed($cWref, $mig007Sql);
+    $wrefKept = (int)$cWref->query("SELECT COUNT(*) AS c FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA='{$dbs['wrongref']}' AND TABLE_NAME='complaints' AND CONSTRAINT_NAME='fk_wrong_ref_col'")->fetch_assoc()['c'];
+    spAssert(
+        !$wrefRes['ok'] && stripos($wrefRes['error'], 'M007_ERR_WRONG_CATEGORY_FK_TARGET') !== false && $wrefKept === 1,
+        'CRITICAL NEGATIVE: FK pointing complaints.category_id to wrong referenced column is rejected without dropping'
+    );
+
+    // 10. CRITICAL NEGATIVE TEST: Unexpected composite FK involving complaints.category_id -> rejected!
+    $cComp = new mysqli(DB_HOST, DB_USER, DB_PASS, $dbs['compfk'], DB_PORT);
+    runSqlScript($cComp, $freshSql);
+    $cComp->query("ALTER TABLE complaints DROP FOREIGN KEY `$freshBeforeFk`");
+    $cComp->query('ALTER TABLE categories ADD COLUMN tenant_code INT NOT NULL DEFAULT 1, ADD UNIQUE KEY uq_cat_comp (category_id, tenant_code)');
+    $cComp->query('ALTER TABLE complaints ADD COLUMN tenant_code INT NOT NULL DEFAULT 1');
+    $cComp->query('ALTER TABLE complaints ADD CONSTRAINT fk_composite_cat FOREIGN KEY (category_id, tenant_code) REFERENCES categories(category_id, tenant_code) ON DELETE RESTRICT');
+    $compRes = runSqlScriptDetailed($cComp, $mig007Sql);
+    $compKept = (int)$cComp->query("SELECT COUNT(*) AS c FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA='{$dbs['compfk']}' AND TABLE_NAME='complaints' AND CONSTRAINT_NAME='fk_composite_cat'")->fetch_assoc()['c'];
+    spAssert(
+        !$compRes['ok'] && stripos($compRes['error'], 'M007_ERR_COMPOSITE_CATEGORY_FK') !== false && $compKept === 1,
+        'CRITICAL NEGATIVE: Composite FK involving complaints.category_id is rejected without dropping'
+    );
+
+    // 11. Wrong DELETE rule (ON DELETE CASCADE with NOT NULL column) -> normalized to RESTRICT/RESTRICT
+    $cBadDel = new mysqli(DB_HOST, DB_USER, DB_PASS, $dbs['baddel'], DB_PORT);
+    runSqlScript($cBadDel, $freshSql);
+    $cBadDel->query("ALTER TABLE complaints DROP FOREIGN KEY `$freshBeforeFk`");
+    $cBadDel->query('ALTER TABLE complaints ADD CONSTRAINT fk_wrong_del_cascade FOREIGN KEY (category_id) REFERENCES categories(category_id) ON DELETE CASCADE ON UPDATE RESTRICT');
+    spAssert(runSqlScript($cBadDel, $mig007Sql) && runSqlScript($cBadDel, $mig007Sql), 'Migration 007 replaces wrong DELETE rule (CASCADE) with RESTRICT/RESTRICT');
+    spAssert(count(compareDatabaseSchemas($freshSnap, snapshotDatabaseSchema($cBadDel, $dbs['baddel']))) === 0, 'Wrong DELETE rule DB reaches full 8-table parity');
+
+    // 12. Wrong UPDATE rule (ON DELETE RESTRICT ON UPDATE CASCADE) -> normalized to RESTRICT/RESTRICT
+    $cBadUpd = new mysqli(DB_HOST, DB_USER, DB_PASS, $dbs['badupd'], DB_PORT);
+    runSqlScript($cBadUpd, $freshSql);
+    $cBadUpd->query("ALTER TABLE complaints DROP FOREIGN KEY `$freshBeforeFk`");
+    $cBadUpd->query('ALTER TABLE complaints ADD CONSTRAINT fk_wrong_upd_cascade FOREIGN KEY (category_id) REFERENCES categories(category_id) ON DELETE RESTRICT ON UPDATE CASCADE');
+    spAssert(runSqlScript($cBadUpd, $mig007Sql) && runSqlScript($cBadUpd, $mig007Sql), 'Migration 007 replaces wrong UPDATE rule (CASCADE) with RESTRICT/RESTRICT');
+    spAssert(count(compareDatabaseSchemas($freshSnap, snapshotDatabaseSchema($cBadUpd, $dbs['badupd']))) === 0, 'Wrong UPDATE rule DB reaches full 8-table parity');
+
+    // 13. Orphaned category_id row (pointing to non-existent category) -> aborts safely before DDL
+    $cOrph = new mysqli(DB_HOST, DB_USER, DB_PASS, $dbs['orphan'], DB_PORT);
+    runSqlScript($cOrph, $freshSql);
+    $cOrph->query("ALTER TABLE complaints DROP FOREIGN KEY `$freshBeforeFk`");
+    $cOrph->query("INSERT INTO complaints (tracking_id, tracking_token, user_id, category_id, title, description) VALUES ('CMP-ORPH', '44444444444444444444444444444444', 1, 9999, 'Orphan Row', 'desc')");
+    $orphRes = runSqlScriptDetailed($cOrph, $mig007Sql);
+    spAssert(!$orphRes['ok'] && stripos($orphRes['error'], 'M007_ERR_NULL_OR_ORPHANED_CATEGORY_ID') !== false, 'Migration 007 aborts safely when orphaned category_id exists');
+
+    // 14. Missing complaints.category_id column -> aborts cleanly
+    $cMChild = new mysqli(DB_HOST, DB_USER, DB_PASS, $dbs['misschild'], DB_PORT);
+    runSqlScript($cMChild, $freshSql);
+    $cMChild->query("ALTER TABLE complaints DROP FOREIGN KEY `$freshBeforeFk`");
+    $cMChild->query('ALTER TABLE complaints DROP COLUMN category_id');
+    $mcRes = runSqlScriptDetailed($cMChild, $mig007Sql);
+    spAssert(!$mcRes['ok'] && stripos($mcRes['error'], 'M007_ERR_MISSING_COMPLAINTS_CATEGORY_ID') !== false, 'Migration 007 aborts cleanly when complaints.category_id column is missing');
+
+    // 15. Missing categories.category_id (missing categories table) -> aborts cleanly
+    $cMParent = new mysqli(DB_HOST, DB_USER, DB_PASS, $dbs['missparent'], DB_PORT);
+    runSqlScript($cMParent, $freshSql);
+    $cMParent->query("ALTER TABLE complaints DROP FOREIGN KEY `$freshBeforeFk`");
+    $cMParent->query('DROP TABLE categories');
+    $mpRes = runSqlScriptDetailed($cMParent, $mig007Sql);
+    spAssert(!$mpRes['ok'] && stripos($mpRes['error'], 'M007_ERR_MISSING_CATEGORIES_CATEGORY_ID') !== false, 'Migration 007 aborts cleanly when categories.category_id is missing');
+
+    // 16. Incompatible column types (BIGINT vs INT) -> aborts cleanly before DDL
+    $cBType = new mysqli(DB_HOST, DB_USER, DB_PASS, $dbs['badtype'], DB_PORT);
+    runSqlScript($cBType, $freshSql);
+    $cBType->query("ALTER TABLE complaints DROP FOREIGN KEY `$freshBeforeFk`");
+    $cBType->query('ALTER TABLE complaints MODIFY COLUMN category_id BIGINT NOT NULL');
+    $btRes = runSqlScriptDetailed($cBType, $mig007Sql);
+    spAssert(!$btRes['ok'] && stripos($btRes['error'], 'M007_ERR_INCOMPATIBLE_CATEGORY_ID_TYPES') !== false, 'Migration 007 aborts cleanly when complaints.category_id type is incompatible with categories.category_id');
 
     $cFresh->close();
     $cLeg->close();
@@ -460,6 +576,16 @@ try {
     $cP2->close();
     $cBad->close();
     $cDup->close();
+    $cArb->close();
+    $cUnrel->close();
+    $cWref->close();
+    $cComp->close();
+    $cBadDel->close();
+    $cBadUpd->close();
+    $cOrph->close();
+    $cMChild->close();
+    $cMParent->close();
+    $cBType->close();
 } finally {
     foreach ($dbs as $d) {
         try {

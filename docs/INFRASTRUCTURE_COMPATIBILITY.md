@@ -43,7 +43,7 @@ All tests ran in isolated disposable MariaDB instances (`STRICT_TRANS_TABLES,ERR
 |---|---|---|---|---|
 | PHP Syntax Lint (`php -l`, strict `E_ALL`) | 39 / 39 PASS (0 warns) | 39 / 39 PASS (0 warns) | 39 / 39 PASS (0 warns) | 39 / 39 PASS (0 warns) |
 | Fresh Install + Runtime Preflight (`--strict-production`, `001`–`007`) | **PASS=17, FAIL=0** | **PASS=17, FAIL=0** | **PASS=17, FAIL=0** | **PASS=17, FAIL=0** |
-| Schema Parity & Migration `001`–`007` ×2 (`schema_parity_test.php`) | **17 / 17 PASS** | **17 / 17 PASS** | **17 / 17 PASS** | **17 / 17 PASS** |
+| Schema Parity & Migration `001`–`007` ×2 (`schema_parity_test.php`) | **30 / 30 PASS** | **30 / 30 PASS** | **30 / 30 PASS** | **30 / 30 PASS** |
 | Security & Reset Unit Suite (`security_unit_tests.php`) | **55 / 55 PASS** | **55 / 55 PASS** | **55 / 55 PASS** | **55 / 55 PASS** |
 | DB Privilege Suite (`preflight_privilege_tests.php`) | **30 / 30 PASS** | **30 / 30 PASS** | **30 / 30 PASS** | **30 / 30 PASS** |
 | Backup/Restore & Upload Migrator (`backup_restore_test.php`) | **27 / 27 PASS** | **27 / 27 PASS** | **27 / 27 PASS** | **27 / 27 PASS** |
@@ -83,7 +83,7 @@ Do **not** execute in-place upgrades against the live database without completin
    sha256sum -c swsc_cmp_snapshot.sha256
    ```
 5. **Provision target MariaDB 11.8 LTS (or 11.4 LTS) database & two separate accounts** using [`docs/staging-templates/staging-db-setup.sql.example`](staging-templates/staging-db-setup.sql.example).
-6. **Restore snapshot into target DB** using the temporary migration account, then apply `migrations/001`–`006` sequentially (idempotent no-ops if already applied):
+6. **Restore snapshot into target DB** using the temporary migration account, then apply `migrations/001`–`007` sequentially (idempotent no-ops if already applied):
    ```bash
    mariadb -h <TARGET_DB_HOST> -P <TARGET_DB_PORT> -u <MIGRATOR_USER> -p <TARGET_DB_NAME> < swsc_cmp_10_4_snapshot.sql
    ```

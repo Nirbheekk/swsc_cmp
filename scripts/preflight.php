@@ -253,13 +253,40 @@ if ($dbConnected && $conn instanceof mysqli) {
     $fkRow = $fkStmt->get_result()->fetch_assoc();
     $fkRule = strtoupper((string)($fkRow['DELETE_RULE'] ?? 'MISSING'));
 
-    $catFkStmt = $conn->prepare(
-        "SELECT DELETE_RULE FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = ? AND TABLE_NAME = 'complaints' AND REFERENCED_TABLE_NAME = 'categories' LIMIT 1"
+    $catKcuStmt = $conn->prepare(
+        "SELECT CONSTRAINT_NAME
+         FROM information_schema.KEY_COLUMN_USAGE
+         WHERE TABLE_SCHEMA = ?
+           AND TABLE_NAME = 'complaints'
+           AND COLUMN_NAME = 'category_id'
+           AND REFERENCED_TABLE_NAME = 'categories'
+           AND REFERENCED_COLUMN_NAME = 'category_id'"
     );
-    $catFkStmt->bind_param('s', $dbNameVal);
-    $catFkStmt->execute();
-    $catFkRow = $catFkStmt->get_result()->fetch_assoc();
-    $catFkRule = strtoupper((string)($catFkRow['DELETE_RULE'] ?? 'MISSING'));
+    $catKcuStmt->bind_param('s', $dbNameVal);
+    $catKcuStmt->execute();
+    $catKcuRes = $catKcuStmt->get_result();
+    $catFkNames = [];
+    while ($ck = $catKcuRes->fetch_assoc()) {
+        $catFkNames[] = (string)$ck['CONSTRAINT_NAME'];
+    }
+    $catFkNames = array_values(array_unique($catFkNames));
+    $catFkRule = 'MISSING';
+    $catFkUpdateRule = 'MISSING';
+    if (count($catFkNames) === 1) {
+        $catFkStmt = $conn->prepare(
+            "SELECT DELETE_RULE, UPDATE_RULE
+             FROM information_schema.REFERENTIAL_CONSTRAINTS
+             WHERE CONSTRAINT_SCHEMA = ? AND TABLE_NAME = 'complaints' AND CONSTRAINT_NAME = ? LIMIT 1"
+        );
+        $catFkNameSingle = $catFkNames[0];
+        $catFkStmt->bind_param('ss', $dbNameVal, $catFkNameSingle);
+        $catFkStmt->execute();
+        $catFkRow = $catFkStmt->get_result()->fetch_assoc();
+        $catFkRule = strtoupper((string)($catFkRow['DELETE_RULE'] ?? 'MISSING'));
+        $catFkUpdateRule = strtoupper((string)($catFkRow['UPDATE_RULE'] ?? 'MISSING'));
+    } elseif (count($catFkNames) > 1) {
+        $catFkRule = 'DUPLICATE(' . count($catFkNames) . ')';
+    }
 
     if (
         count($missingTables) === 0
@@ -268,11 +295,12 @@ if ($dbConnected && $conn instanceof mysqli) {
         && !$categoryNullable
         && $fkRule === 'SET NULL'
         && $catFkRule === 'RESTRICT'
+        && $catFkUpdateRule === 'RESTRICT'
     ) {
         reportCheck(
             'PASS',
             'Database Migrations (001-007)',
-            'All 8 tables, required columns, NOT NULL tracking_token & category_id, users FK SET NULL, and categories FK RESTRICT verified.'
+            'All 8 tables, required columns, NOT NULL tracking_token & category_id, users FK SET NULL, and categories.category_id FK RESTRICT/RESTRICT verified.'
         );
     } else {
         $issues = [];
@@ -291,8 +319,8 @@ if ($dbConnected && $conn instanceof mysqli) {
         if ($fkRule !== 'SET NULL') {
             $issues[] = 'complaints->users FK DELETE_RULE is ' . $fkRule . ' (expected SET NULL)';
         }
-        if ($catFkRule !== 'RESTRICT') {
-            $issues[] = 'complaints->categories FK DELETE_RULE is ' . $catFkRule . ' (expected RESTRICT; apply migration 007)';
+        if ($catFkRule !== 'RESTRICT' || $catFkUpdateRule !== 'RESTRICT') {
+            $issues[] = 'complaints.category_id->categories.category_id FK rules are DELETE=' . $catFkRule . '/UPDATE=' . $catFkUpdateRule . ' (expected RESTRICT/RESTRICT; apply migration 007)';
         }
         reportCheck('FAIL', 'Database Migrations (001-007)', implode('; ', $issues));
     }
