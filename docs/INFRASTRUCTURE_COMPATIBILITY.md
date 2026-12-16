@@ -45,7 +45,7 @@ All tests ran in isolated disposable MariaDB instances (`STRICT_TRANS_TABLES,ERR
 | Fresh Install + Runtime Preflight (`--strict-production`, `001`–`007`, PHP `8.5`/`8.6` policy) | **PASS=17, FAIL=0** | **PASS=17, FAIL=0** | **PASS=17, FAIL=0** | **PASS=17, FAIL=0** |
 | Schema Parity & Migration `001`–`007` ×2 + Signed-INT Guards (`schema_parity_test.php`) | **35 / 35 PASS** | **35 / 35 PASS** | **35 / 35 PASS** | **35 / 35 PASS** |
 | Security & Reset Unit Suite (`security_unit_tests.php`) | **55 / 55 PASS** | **55 / 55 PASS** | **55 / 55 PASS** | **55 / 55 PASS** |
-| DB Privilege & Strict PHP Version Policy Suite (`preflight_privilege_tests.php`) | **44 / 44 PASS** | **44 / 44 PASS** | **44 / 44 PASS** | **44 / 44 PASS** |
+| DB Privilege & Strict PHP Version Policy Suite (`preflight_privilege_tests.php`) | **68 / 68 PASS** | **68 / 68 PASS** | **68 / 68 PASS** | **68 / 68 PASS** |
 | Backup/Restore & Upload Migrator (`backup_restore_test.php`) | **27 / 27 PASS** | **27 / 27 PASS** | **27 / 27 PASS** | **27 / 27 PASS** |
 | Playwright Full E2E Suite (55 tests, 0 PHP warnings) | **55 / 55 PASS** | **55 / 55 PASS** | **55 / 55 PASS** | **55 / 55 PASS** |
 

@@ -280,30 +280,55 @@ try {
     $adminConn->close();
 }
 
-echo "\n=== PART 3: Strict-Production PHP Version Policy Tests ===\n";
+echo "\n=== PART 3: Strict-Production PHP Version Policy & SemVer Parser Tests ===\n";
 
 $phpCases = [
-    ['ver' => '7.4.33',     'strict' => 'FAIL', 'dev' => 'FAIL',    'label' => 'PHP 7.4.33 (< 8.0) -> strict FAIL, dev FAIL'],
-    ['ver' => '8.0.30',     'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.0.30 -> strict FAIL, dev WARNING'],
-    ['ver' => '8.1.31',     'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.1.31 -> strict FAIL, dev WARNING'],
-    ['ver' => '8.2.28',     'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.2.28 -> strict FAIL, dev WARNING'],
-    ['ver' => '8.3.19',     'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.3.19 -> strict FAIL, dev WARNING'],
-    ['ver' => '8.4.6',      'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.4.6 -> strict FAIL, dev WARNING'],
-    ['ver' => '8.5.0',      'strict' => 'PASS', 'dev' => 'PASS',    'label' => 'PHP 8.5.0 -> strict PASS, dev PASS'],
-    ['ver' => '8.5.13',     'strict' => 'PASS', 'dev' => 'PASS',    'label' => 'PHP 8.5.13 -> strict PASS, dev PASS'],
-    ['ver' => '8.5.13-rc1', 'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.5.13-rc1 (pre-release) -> strict FAIL, dev WARNING'],
-    ['ver' => '8.6.0',      'strict' => 'PASS', 'dev' => 'PASS',    'label' => 'PHP 8.6.0 -> strict PASS, dev PASS'],
-    ['ver' => '8.6.2',      'strict' => 'PASS', 'dev' => 'PASS',    'label' => 'PHP 8.6.2 -> strict PASS, dev PASS'],
-    ['ver' => '8.7.0',      'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.7.0 (unapproved future line) -> strict FAIL, dev WARNING'],
-    ['ver' => '9.0.0',      'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 9.0.0 (unapproved major) -> strict FAIL, dev WARNING'],
-    ['ver' => 'invalid',    'strict' => 'FAIL', 'dev' => 'FAIL',    'label' => 'Malformed version string -> strict FAIL, dev FAIL'],
+    // Supported stable GA + valid SemVer build metadata
+    ['ver' => '8.5.0',            'strict' => 'PASS', 'dev' => 'PASS',    'label' => 'PHP 8.5.0 stable GA -> strict PASS, dev PASS'],
+    ['ver' => '8.5.13',           'strict' => 'PASS', 'dev' => 'PASS',    'label' => 'PHP 8.5.13 stable GA -> strict PASS, dev PASS'],
+    ['ver' => '8.6.0',            'strict' => 'PASS', 'dev' => 'PASS',    'label' => 'PHP 8.6.0 stable GA -> strict PASS, dev PASS'],
+    ['ver' => '8.6.2',            'strict' => 'PASS', 'dev' => 'PASS',    'label' => 'PHP 8.6.2 stable GA -> strict PASS, dev PASS'],
+    ['ver' => '8.5.13+build.1',   'strict' => 'PASS', 'dev' => 'PASS',    'label' => 'PHP 8.5.13+build.1 (valid build metadata) -> strict PASS, dev PASS'],
+    ['ver' => '8.6.2+vendor.4',   'strict' => 'PASS', 'dev' => 'PASS',    'label' => 'PHP 8.6.2+vendor.4 (valid build metadata) -> strict PASS, dev PASS'],
+
+    // Prereleases (known AND arbitrary suffixes MUST ALL fail strict production)
+    ['ver' => '8.5.13-rc1',       'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.5.13-rc1 (prerelease) -> strict FAIL, dev WARNING'],
+    ['ver' => '8.5.13-alpha1',    'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.5.13-alpha1 (prerelease) -> strict FAIL, dev WARNING'],
+    ['ver' => '8.5.13-beta1',     'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.5.13-beta1 (prerelease) -> strict FAIL, dev WARNING'],
+    ['ver' => '8.5.13-dev',       'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.5.13-dev (prerelease) -> strict FAIL, dev WARNING'],
+    ['ver' => '8.5.13-foo',       'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.5.13-foo (arbitrary prerelease) -> strict FAIL, dev WARNING'],
+    ['ver' => '8.5.13-custom',    'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.5.13-custom (arbitrary prerelease) -> strict FAIL, dev WARNING'],
+    ['ver' => '8.6.2-preview',    'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.6.2-preview (arbitrary prerelease) -> strict FAIL, dev WARNING'],
+    ['ver' => '8.5.13-rc1+build.1','strict' => 'FAIL','dev' => 'WARNING', 'label' => 'PHP 8.5.13-rc1+build.1 (prerelease + build) -> strict FAIL, dev WARNING'],
+
+    // Unsupported major/minor release lines
+    ['ver' => '7.4.33',           'strict' => 'FAIL', 'dev' => 'FAIL',    'label' => 'PHP 7.4.33 (< 8.0) -> strict FAIL, dev FAIL'],
+    ['ver' => '8.0.30',           'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.0.30 -> strict FAIL, dev WARNING'],
+    ['ver' => '8.1.31',           'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.1.31 -> strict FAIL, dev WARNING'],
+    ['ver' => '8.2.28',           'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.2.28 -> strict FAIL, dev WARNING'],
+    ['ver' => '8.3.19',           'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.3.19 -> strict FAIL, dev WARNING'],
+    ['ver' => '8.4.99',           'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.4.99 -> strict FAIL, dev WARNING'],
+    ['ver' => '8.7.0',            'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.7.0 (unapproved future line) -> strict FAIL, dev WARNING'],
+    ['ver' => '9.0.0',            'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 9.0.0 (unapproved major) -> strict FAIL, dev WARNING'],
+
+    // Malformed version inputs (strict FAIL & dev FAIL)
+    ['ver' => 'invalid',          'strict' => 'FAIL', 'dev' => 'FAIL',    'label' => 'Malformed "invalid" -> strict FAIL, dev FAIL'],
+    ['ver' => '',                 'strict' => 'FAIL', 'dev' => 'FAIL',    'label' => 'Empty string "" -> strict FAIL, dev FAIL'],
+    ['ver' => '8.5',              'strict' => 'FAIL', 'dev' => 'FAIL',    'label' => 'Malformed "8.5" (missing patch) -> strict FAIL, dev FAIL'],
+    ['ver' => '8.5.13.1',         'strict' => 'FAIL', 'dev' => 'FAIL',    'label' => 'Malformed "8.5.13.1" (4 parts) -> strict FAIL, dev FAIL'],
+    ['ver' => '8.5.13+',          'strict' => 'FAIL', 'dev' => 'FAIL',    'label' => 'Malformed "8.5.13+" (empty build) -> strict FAIL, dev FAIL'],
+    ['ver' => '8.5.13-',          'strict' => 'FAIL', 'dev' => 'FAIL',    'label' => 'Malformed "8.5.13-" (empty prerelease) -> strict FAIL, dev FAIL'],
+    ['ver' => '8..13',            'strict' => 'FAIL', 'dev' => 'FAIL',    'label' => 'Malformed "8..13" -> strict FAIL, dev FAIL'],
+    ['ver' => 'v8.5.13',          'strict' => 'FAIL', 'dev' => 'FAIL',    'label' => 'Malformed "v8.5.13" (leading v) -> strict FAIL, dev FAIL'],
+    ['ver' => '8.5.13+bad..meta', 'strict' => 'FAIL', 'dev' => 'FAIL',    'label' => 'Malformed "8.5.13+bad..meta" -> strict FAIL, dev FAIL'],
 ];
 
 foreach ($phpCases as $pc) {
     $resStrict = evaluatePhpVersionPolicy($pc['ver'], true);
     $resDev    = evaluatePhpVersionPolicy($pc['ver'], false);
+    $expectedVerToken = ($pc['ver'] === '') ? '<empty>' : $pc['ver'];
     $hasMetadata = (
-        strpos($resStrict['detail'], $pc['ver']) !== false
+        strpos($resStrict['detail'], $expectedVerToken) !== false
         && strpos($resStrict['detail'], '8.5.x') !== false
         && strpos($resStrict['detail'], '8.6.x') !== false
         && strpos($resStrict['detail'], $pc['strict']) !== false
@@ -313,6 +338,29 @@ foreach ($phpCases as $pc) {
         $resStrict['status'] === $pc['strict'] && $resDev['status'] === $pc['dev'] && $hasMetadata,
         $pc['label']
     );
+}
+
+// Verify CLI exit codes via scripts/preflight.php --strict-production --check-php-version=<ver>
+echo "\n=== PART 4: Preflight CLI Exit-Code Verification ===\n";
+$preflightScript = realpath(__DIR__ . '/../../scripts/preflight.php');
+$cliCases = [
+    ['ver' => '8.5.13',        'expectExit' => 0, 'label' => 'CLI --strict-production --check-php-version=8.5.13 -> exit 0'],
+    ['ver' => '8.6.2+vendor.4','expectExit' => 0, 'label' => 'CLI --strict-production --check-php-version=8.6.2+vendor.4 -> exit 0'],
+    ['ver' => '8.4.99',        'expectExit' => 1, 'label' => 'CLI --strict-production --check-php-version=8.4.99 (unsupported) -> exit 1'],
+    ['ver' => '8.5.13-foo',    'expectExit' => 1, 'label' => 'CLI --strict-production --check-php-version=8.5.13-foo (arbitrary prerelease) -> exit 1'],
+    ['ver' => '8.6.2-preview', 'expectExit' => 1, 'label' => 'CLI --strict-production --check-php-version=8.6.2-preview (prerelease) -> exit 1'],
+    ['ver' => 'invalid',       'expectExit' => 1, 'label' => 'CLI --strict-production --check-php-version=invalid (malformed) -> exit 1'],
+    ['ver' => '',              'expectExit' => 1, 'label' => 'CLI --strict-production --check-php-version="" (empty) -> exit 1'],
+];
+foreach ($cliCases as $cc) {
+    $cmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg((string)$preflightScript)
+        . ' --strict-production ' . escapeshellarg('--check-php-version=' . $cc['ver']);
+    $outLines = [];
+    $exitCode = -1;
+    exec($cmd, $outLines, $exitCode);
+    $outText = implode("\n", $outLines);
+    $expectedStatus = ($cc['expectExit'] === 0) ? '[PASS' : '[FAIL';
+    pAssert($exitCode === $cc['expectExit'] && strpos($outText, $expectedStatus) !== false, $cc['label']);
 }
 
 echo "\nPreflight privilege & PHP version policy test summary: PASSED=$passed FAILED=$failed\n";

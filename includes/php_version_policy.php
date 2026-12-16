@@ -5,35 +5,52 @@ declare(strict_types=1);
  * SWSC CMP - Supported PHP Version Policy Evaluator
  *
  * Documented supported staging/production release lines:
- *   - PHP 8.5.x (recommended primary deployment target)
- *   - PHP 8.6.x (tested compatibility target)
+ *   - PHP 8.5.x stable GA (recommended primary deployment target)
+ *   - PHP 8.6.x stable GA (tested compatibility target)
  *
- * PHP 8.0.x through 8.4.x are rejected in --strict-production mode and emit a
- * compatibility warning in non-strict local development diagnostics.
- * PHP 8.7+ and non-GA pre-release builds (alpha/beta/RC/dev) are rejected in
- * --strict-production mode unless explicitly validated and added to the policy.
+ * Strict SemVer 2.0.0 parsing rules:
+ *   - Requires numeric MAJOR.MINOR.PATCH (no leading "v", no missing patch, no leading zeros).
+ *   - Any prerelease identifier after "-" (regardless of suffix name) is rejected in
+ *     --strict-production mode (never stripped or matched via a name blacklist).
+ *   - Valid SemVer build metadata after "+" is permitted on stable GA releases because
+ *     build metadata does not alter release precedence or make a GA release a prerelease.
+ *   - Malformed version strings fail in both strict-production and development modes.
+ *   - PHP 8.0.x-8.4.x and PHP 8.7+ fail in --strict-production and emit WARNING in dev mode.
  */
 
 const SWSC_SUPPORTED_PHP_MINOR_LINES = ['8.5', '8.6'];
-const SWSC_PHP_POLICY_LABEL = 'PHP 8.5.x (recommended) or PHP 8.6.x';
+const SWSC_PHP_POLICY_LABEL = 'PHP 8.5.x (recommended) or PHP 8.6.x stable GA';
 
 /**
- * Parse a PHP version string into numeric semantic components.
+ * Parse a PHP version string strictly according to SemVer 2.0.0 grammar:
+ *   MAJOR.MINOR.PATCH[-PRERELEASE][+BUILD]
  *
- * @return array{major:int, minor:int, patch:int, prerelease:string, raw:string}|null
+ * @return array{major:int, minor:int, patch:int, prerelease:string, build:string, raw:string}|null
  */
 function parseSemanticPhpVersion(string $version): ?array {
-    $trimmed = trim($version);
-    if (!preg_match('/^(\d+)\.(\d+)(?:\.(\d+))?(?:[-+]?([A-Za-z][A-Za-z0-9.\-+]*))?$/', $trimmed, $m)) {
+    if ($version === '' || $version !== trim($version)) {
+        return null;
+    }
+
+    // Strict SemVer 2.0.0 grammar:
+    // - Numeric core: MAJOR.MINOR.PATCH (no leading zeros except single 0)
+    // - Optional prerelease: "-" followed by dot-separated valid SemVer prerelease identifiers
+    // - Optional build metadata: "+" followed by dot-separated [0-9A-Za-z-]+ identifiers
+    $pattern = '/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)'
+        . '(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?'
+        . '(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/';
+
+    if (preg_match($pattern, $version, $m) !== 1) {
         return null;
     }
 
     return [
         'major'      => (int)$m[1],
         'minor'      => (int)$m[2],
-        'patch'      => isset($m[3]) && $m[3] !== '' ? (int)$m[3] : 0,
-        'prerelease' => isset($m[4]) ? trim($m[4]) : '',
-        'raw'        => $trimmed,
+        'patch'      => (int)$m[3],
+        'prerelease' => isset($m[4]) ? (string)$m[4] : '',
+        'build'      => isset($m[5]) ? (string)$m[5] : '',
+        'raw'        => $version,
     ];
 }
 
@@ -46,6 +63,8 @@ function parseSemanticPhpVersion(string $version): ?array {
  *   policy:string,
  *   supported_lines:string[],
  *   is_supported:bool,
+ *   is_prerelease:bool,
+ *   build_metadata:string,
  *   detail:string,
  *   remediation:string
  * }
@@ -55,23 +74,27 @@ function evaluatePhpVersionPolicy(string $phpVersion, bool $strictProd = true): 
     $policy = SWSC_PHP_POLICY_LABEL;
 
     if ($parsed === null) {
-        $remediation = 'Unable to parse PHP version string. Deploy on a supported GA release: ' . $policy . '.';
+        $displayVer = ($phpVersion === '') ? '<empty>' : $phpVersion;
+        $remediation = 'Malformed PHP version string. Deploy on a valid stable GA release: ' . $policy . '.';
         return [
             'status'          => 'FAIL',
             'actual_version'  => $phpVersion,
             'policy'          => $policy,
             'supported_lines' => SWSC_SUPPORTED_PHP_MINOR_LINES,
             'is_supported'    => false,
-            'detail'          => "actual={$phpVersion} | policy={$policy} | FAIL: Unparseable PHP version. {$remediation}",
+            'is_prerelease'   => false,
+            'build_metadata'  => '',
+            'detail'          => "actual={$displayVer} | policy={$policy} | FAIL: Malformed PHP version. {$remediation}",
             'remediation'     => $remediation,
         ];
     }
 
-    $major = $parsed['major'];
-    $minor = $parsed['minor'];
-    $pre   = $parsed['prerelease'];
-    $minorLine = $major . '.' . $minor;
-    $isPreRelease = ($pre !== '' && preg_match('/^(alpha|beta|rc|dev)/i', $pre) === 1);
+    $major        = $parsed['major'];
+    $minor        = $parsed['minor'];
+    $prerelease   = $parsed['prerelease'];
+    $buildMeta    = $parsed['build'];
+    $minorLine    = $major . '.' . $minor;
+    $isPreRelease = ($prerelease !== '');
 
     // Below PHP 8.0 fails in all modes (application requires PHP 8 syntax/types).
     if ($major < 8) {
@@ -82,34 +105,45 @@ function evaluatePhpVersionPolicy(string $phpVersion, bool $strictProd = true): 
             'policy'          => $policy,
             'supported_lines' => SWSC_SUPPORTED_PHP_MINOR_LINES,
             'is_supported'    => false,
+            'is_prerelease'   => $isPreRelease,
+            'build_metadata'  => $buildMeta,
             'detail'          => "actual={$parsed['raw']} | policy={$policy} | FAIL: Unsupported PHP < 8.0. {$remediation}",
             'remediation'     => $remediation,
         ];
     }
 
-    // Supported GA release lines: 8.5.x and 8.6.x.
+    // Supported release lines: PHP 8.5.x and PHP 8.6.x.
     if (in_array($minorLine, SWSC_SUPPORTED_PHP_MINOR_LINES, true)) {
+        // Any prerelease identifier after "-" is rejected in strict-production regardless of name.
         if ($isPreRelease) {
             $status = $strictProd ? 'FAIL' : 'WARNING';
-            $remediation = 'Install a stable GA patch release on ' . $policy . ' (pre-release builds are not permitted in staging/production).';
+            $remediation = 'Install a stable GA release on ' . $policy . ' (prerelease suffix "-' . $prerelease . '" is not permitted in staging/production).';
+            $note = $strictProd
+                ? "FAIL: Prerelease build (-{$prerelease}) rejected."
+                : "WARNING: Prerelease build (-{$prerelease}) is not staging/production ready.";
             return [
                 'status'          => $status,
                 'actual_version'  => $parsed['raw'],
                 'policy'          => $policy,
                 'supported_lines' => SWSC_SUPPORTED_PHP_MINOR_LINES,
                 'is_supported'    => false,
-                'detail'          => "actual={$parsed['raw']} | policy={$policy} | {$status}: Non-GA pre-release build detected. {$remediation}",
+                'is_prerelease'   => true,
+                'build_metadata'  => $buildMeta,
+                'detail'          => "actual={$parsed['raw']} | policy={$policy} | {$note} {$remediation}",
                 'remediation'     => $remediation,
             ];
         }
 
+        $metaNote = ($buildMeta !== '') ? ", build=+{$buildMeta}" : '';
         return [
             'status'          => 'PASS',
             'actual_version'  => $parsed['raw'],
             'policy'          => $policy,
             'supported_lines' => SWSC_SUPPORTED_PHP_MINOR_LINES,
             'is_supported'    => true,
-            'detail'          => "actual={$parsed['raw']} | policy={$policy} | PASS (supported GA release line {$minorLine}.x)",
+            'is_prerelease'   => false,
+            'build_metadata'  => $buildMeta,
+            'detail'          => "actual={$parsed['raw']} | policy={$policy} | PASS (supported stable GA release line {$minorLine}.x{$metaNote})",
             'remediation'     => '',
         ];
     }
@@ -127,6 +161,8 @@ function evaluatePhpVersionPolicy(string $phpVersion, bool $strictProd = true): 
             'policy'          => $policy,
             'supported_lines' => SWSC_SUPPORTED_PHP_MINOR_LINES,
             'is_supported'    => false,
+            'is_prerelease'   => $isPreRelease,
+            'build_metadata'  => $buildMeta,
             'detail'          => "actual={$parsed['raw']} | policy={$policy} | {$note} {$remediation}",
             'remediation'     => $remediation,
         ];
@@ -144,6 +180,8 @@ function evaluatePhpVersionPolicy(string $phpVersion, bool $strictProd = true): 
         'policy'          => $policy,
         'supported_lines' => SWSC_SUPPORTED_PHP_MINOR_LINES,
         'is_supported'    => false,
+        'is_prerelease'   => $isPreRelease,
+        'build_metadata'  => $buildMeta,
         'detail'          => "actual={$parsed['raw']} | policy={$policy} | {$note} {$remediation}",
         'remediation'     => $remediation,
     ];

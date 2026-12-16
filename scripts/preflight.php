@@ -12,6 +12,7 @@ declare(strict_types=1);
  *   php scripts/preflight.php --strict-production
  *   php scripts/preflight.php --db-policy=runtime|migration
  *   php scripts/preflight.php --send-test-email=approved-test@example.com
+ *   php scripts/preflight.php --strict-production --check-php-version=8.5.13
  */
 
 if (PHP_SAPI !== 'cli') {
@@ -23,6 +24,7 @@ if (PHP_SAPI !== 'cli') {
 $strictProd = false;
 $dbPolicy = 'runtime';
 $testEmailRecipient = null;
+$checkPhpVersionOnly = null;
 foreach (array_slice($argv ?? [], 1) as $arg) {
     if ($arg === '--strict-production') {
         $strictProd = true;
@@ -33,6 +35,8 @@ foreach (array_slice($argv ?? [], 1) as $arg) {
         }
     } elseif (strpos($arg, '--send-test-email=') === 0) {
         $testEmailRecipient = trim(substr($arg, strlen('--send-test-email=')));
+    } elseif (strpos($arg, '--check-php-version=') === 0) {
+        $checkPhpVersionOnly = substr($arg, strlen('--check-php-version='));
     }
 }
 
@@ -47,13 +51,20 @@ function reportCheck(string $status, string $name, string $detail): void {
     printf("[%s] %-36s %s\n", str_pad($status, 12), $name, $detail);
 }
 
+require_once __DIR__ . '/../includes/php_version_policy.php';
+
+// Standalone PHP version policy check mode (never spoofs or runs full production preflight)
+if ($checkPhpVersionOnly !== null) {
+    $res = evaluatePhpVersionPolicy($checkPhpVersionOnly, $strictProd);
+    reportCheck($res['status'], 'PHP Version (Policy Check Only)', $res['detail']);
+    exit($res['status'] === 'FAIL' ? 1 : 0);
+}
+
 echo "========================================================================\n";
 echo "SWSC CMP Production Preflight Checker (" . ($strictProd ? 'STRICT PRODUCTION' : 'STANDARD') . ", DB Policy: " . strtoupper($dbPolicy) . ")\n";
 echo "========================================================================\n";
 
-require_once __DIR__ . '/../includes/php_version_policy.php';
-
-// 1. PHP Version (semantic policy: PHP 8.5.x recommended or PHP 8.6.x)
+// 1. PHP Version (semantic policy: PHP 8.5.x recommended or PHP 8.6.x stable GA)
 $phpPolicyRes = evaluatePhpVersionPolicy(PHP_VERSION, $strictProd);
 reportCheck($phpPolicyRes['status'], 'PHP Version', $phpPolicyRes['detail']);
 
