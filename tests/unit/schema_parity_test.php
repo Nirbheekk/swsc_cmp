@@ -300,6 +300,11 @@ $dbs = [
     'misschild' => 'swsc_sp_misschild',
     'missparent'=> 'swsc_sp_missparent',
     'badtype'   => 'swsc_sp_badtype',
+    't_int_u'   => 'swsc_sp_t_int_u',
+    't_big_s'   => 'swsc_sp_t_big_s',
+    't_big_u'   => 'swsc_sp_t_big_u',
+    't_sml_s'   => 'swsc_sp_t_sml_s',
+    't_pu_cs'   => 'swsc_sp_t_pu_cs',
 ];
 
 try {
@@ -545,29 +550,112 @@ try {
     $orphRes = runSqlScriptDetailed($cOrph, $mig007Sql);
     spAssert(!$orphRes['ok'] && stripos($orphRes['error'], 'M007_ERR_NULL_OR_ORPHANED_CATEGORY_ID') !== false, 'Migration 007 aborts safely when orphaned category_id exists');
 
-    // 14. Missing complaints.category_id column -> aborts cleanly
+    // 14. Missing complaints.category_id column -> aborts cleanly before DDL (schema unchanged)
     $cMChild = new mysqli(DB_HOST, DB_USER, DB_PASS, $dbs['misschild'], DB_PORT);
     runSqlScript($cMChild, $freshSql);
     $cMChild->query("ALTER TABLE complaints DROP FOREIGN KEY `$freshBeforeFk`");
     $cMChild->query('ALTER TABLE complaints DROP COLUMN category_id');
+    $mcBefore = snapshotDatabaseSchema($cMChild, $dbs['misschild']);
     $mcRes = runSqlScriptDetailed($cMChild, $mig007Sql);
-    spAssert(!$mcRes['ok'] && stripos($mcRes['error'], 'M007_ERR_MISSING_COMPLAINTS_CATEGORY_ID') !== false, 'Migration 007 aborts cleanly when complaints.category_id column is missing');
+    $mcAfter = snapshotDatabaseSchema($cMChild, $dbs['misschild']);
+    spAssert(
+        !$mcRes['ok'] && stripos($mcRes['error'], 'M007_ERR_MISSING_COMPLAINTS_CATEGORY_ID') !== false && count(compareDatabaseSchemas($mcBefore, $mcAfter)) === 0,
+        'Migration 007 aborts cleanly before DDL when complaints.category_id column is missing (schema unchanged)'
+    );
 
-    // 15. Missing categories.category_id (missing categories table) -> aborts cleanly
+    // 15. Missing categories.category_id (missing categories table) -> aborts cleanly before DDL (schema unchanged)
     $cMParent = new mysqli(DB_HOST, DB_USER, DB_PASS, $dbs['missparent'], DB_PORT);
     runSqlScript($cMParent, $freshSql);
     $cMParent->query("ALTER TABLE complaints DROP FOREIGN KEY `$freshBeforeFk`");
     $cMParent->query('DROP TABLE categories');
+    $mpBefore = snapshotDatabaseSchema($cMParent, $dbs['missparent']);
     $mpRes = runSqlScriptDetailed($cMParent, $mig007Sql);
-    spAssert(!$mpRes['ok'] && stripos($mpRes['error'], 'M007_ERR_MISSING_CATEGORIES_CATEGORY_ID') !== false, 'Migration 007 aborts cleanly when categories.category_id is missing');
+    $mpAfter = snapshotDatabaseSchema($cMParent, $dbs['missparent']);
+    spAssert(
+        !$mpRes['ok'] && stripos($mpRes['error'], 'M007_ERR_MISSING_CATEGORIES_CATEGORY_ID') !== false && count(compareDatabaseSchemas($mpBefore, $mpAfter)) === 0,
+        'Migration 007 aborts cleanly before DDL when categories.category_id is missing (schema unchanged)'
+    );
 
-    // 16. Incompatible column types (BIGINT vs INT) -> aborts cleanly before DDL
+    // 16. Parent INT signed vs Child BIGINT signed -> aborts before DDL with table/col/actual/expected diagnostic & unchanged schema
     $cBType = new mysqli(DB_HOST, DB_USER, DB_PASS, $dbs['badtype'], DB_PORT);
     runSqlScript($cBType, $freshSql);
     $cBType->query("ALTER TABLE complaints DROP FOREIGN KEY `$freshBeforeFk`");
-    $cBType->query('ALTER TABLE complaints MODIFY COLUMN category_id BIGINT NOT NULL');
+    $cBType->query('ALTER TABLE complaints MODIFY COLUMN category_id BIGINT DEFAULT NULL');
+    $btBefore = snapshotDatabaseSchema($cBType, $dbs['badtype']);
     $btRes = runSqlScriptDetailed($cBType, $mig007Sql);
-    spAssert(!$btRes['ok'] && stripos($btRes['error'], 'M007_ERR_INCOMPATIBLE_CATEGORY_ID_TYPES') !== false, 'Migration 007 aborts cleanly when complaints.category_id type is incompatible with categories.category_id');
+    $btAfter = snapshotDatabaseSchema($cBType, $dbs['badtype']);
+    spAssert(
+        !$btRes['ok'] && stripos($btRes['error'], 'm007_complaints_category_id_bigint_signed_exp_int_signed') !== false && count(compareDatabaseSchemas($btBefore, $btAfter)) === 0,
+        'Migration 007 aborts before DDL on INT signed parent vs BIGINT signed child (schema unchanged)'
+    );
+
+    // 17. Matching non-canonical types (all MUST abort BEFORE DDL with zero schema drift, including keeping legacy SET NULL FK intact)
+    $nonCanonicalCases = [
+        [
+            'dbKey'       => 't_int_u',
+            'parentDef'   => 'INT UNSIGNED AUTO_INCREMENT',
+            'childDef'    => 'INT UNSIGNED DEFAULT NULL',
+            'fkRule'      => 'ON DELETE SET NULL',
+            'expectToken' => 'm007_categories_category_id_int_unsigned_exp_int_signed',
+            'label'       => 'Parent INT unsigned + Child INT unsigned (non-canonical signedness)',
+        ],
+        [
+            'dbKey'       => 't_big_s',
+            'parentDef'   => 'BIGINT AUTO_INCREMENT',
+            'childDef'    => 'BIGINT DEFAULT NULL',
+            'fkRule'      => 'ON DELETE SET NULL',
+            'expectToken' => 'm007_categories_category_id_bigint_signed_exp_int_signed',
+            'label'       => 'Parent BIGINT signed + Child BIGINT signed (matching non-INT)',
+        ],
+        [
+            'dbKey'       => 't_big_u',
+            'parentDef'   => 'BIGINT UNSIGNED AUTO_INCREMENT',
+            'childDef'    => 'BIGINT UNSIGNED DEFAULT NULL',
+            'fkRule'      => 'ON DELETE SET NULL',
+            'expectToken' => 'm007_categories_category_id_bigint_unsigned_exp_int_signed',
+            'label'       => 'Parent BIGINT unsigned + Child BIGINT unsigned (matching non-INT unsigned)',
+        ],
+        [
+            'dbKey'       => 't_sml_s',
+            'parentDef'   => 'SMALLINT AUTO_INCREMENT',
+            'childDef'    => 'SMALLINT DEFAULT NULL',
+            'fkRule'      => 'ON DELETE SET NULL',
+            'expectToken' => 'm007_categories_category_id_smallint_signed_exp_int_signed',
+            'label'       => 'Parent SMALLINT signed + Child SMALLINT signed (matching non-INT)',
+        ],
+        [
+            'dbKey'       => 't_pu_cs',
+            'parentDef'   => 'INT UNSIGNED AUTO_INCREMENT',
+            'childDef'    => 'INT DEFAULT NULL',
+            'fkRule'      => null,
+            'expectToken' => 'm007_categories_category_id_int_unsigned_exp_int_signed',
+            'label'       => 'Parent INT unsigned + Child INT signed (signedness mismatch)',
+        ],
+    ];
+    foreach ($nonCanonicalCases as $nc) {
+        $dbNameNc = $dbs[$nc['dbKey']];
+        $cNc = new mysqli(DB_HOST, DB_USER, DB_PASS, $dbNameNc, DB_PORT);
+        runSqlScript($cNc, $freshSql);
+        $cNc->query("ALTER TABLE complaints DROP FOREIGN KEY `$freshBeforeFk`");
+        $cNc->query("ALTER TABLE categories MODIFY COLUMN category_id {$nc['parentDef']}");
+        $cNc->query("ALTER TABLE complaints MODIFY COLUMN category_id {$nc['childDef']}");
+        if ($nc['fkRule'] !== null) {
+            $cNc->query("ALTER TABLE complaints ADD CONSTRAINT legacy_noncanon_cat_fk FOREIGN KEY (category_id) REFERENCES categories(category_id) {$nc['fkRule']}");
+        }
+        $beforeNc = snapshotDatabaseSchema($cNc, $dbNameNc);
+        $resNc = runSqlScriptDetailed($cNc, $mig007Sql);
+        $afterNc = snapshotDatabaseSchema($cNc, $dbNameNc);
+        $ncDiffs = compareDatabaseSchemas($beforeNc, $afterNc);
+        $fkIntact = true;
+        if ($nc['fkRule'] !== null) {
+            $fkIntact = ((int)$cNc->query("SELECT COUNT(*) AS c FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA='$dbNameNc' AND TABLE_NAME='complaints' AND CONSTRAINT_NAME='legacy_noncanon_cat_fk'")->fetch_assoc()['c'] === 1);
+        }
+        spAssert(
+            !$resNc['ok'] && stripos($resNc['error'], $nc['expectToken']) !== false && count($ncDiffs) === 0 && $fkIntact,
+            "Migration 007 aborts before DDL on {$nc['label']} (schema & FK unchanged)"
+        );
+        $cNc->close();
+    }
 
     $cFresh->close();
     $cLeg->close();

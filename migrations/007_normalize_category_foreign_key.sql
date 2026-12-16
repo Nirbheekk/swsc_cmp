@@ -3,12 +3,14 @@
 -- Nullability (NOT NULL) and Foreign Key (ON DELETE RESTRICT ON UPDATE RESTRICT)
 --
 -- Canonical Schema Policy:
---   - Child table / column:       complaints.category_id (INT NOT NULL)
---   - Referenced table / column:  categories.category_id (INT NOT NULL)
+--   - Child table / column:       complaints.category_id (signed INT NOT NULL)
+--   - Referenced table / column:  categories.category_id (signed INT NOT NULL)
 --   - Foreign-key rules:          ON DELETE RESTRICT, ON UPDATE RESTRICT
 --   Every institutional complaint MUST reference a valid category, and
 --   deleting a category referenced by complaints MUST be blocked so
 --   classification and reporting history cannot be silently cleared.
+--   Both categories.category_id and complaints.category_id MUST be canonical
+--   signed INT (not BIGINT, SMALLINT, or UNSIGNED) before any DDL executes.
 --
 -- IMPORTANT — MariaDB / MySQL DDL Implicit Commit Behavior:
 --   ALTER TABLE statements in MariaDB/MySQL implicitly commit and CANNOT
@@ -94,15 +96,33 @@ PREPARE stmt_007_g2 FROM @sql_007_g2;
 EXECUTE stmt_007_g2;
 DEALLOCATE PREPARE stmt_007_g2;
 
--- 1c. Confirm compatible integer types between child and referenced key
-SET @sql_007_g3 := IF(
-    LOWER(@child_col_type) <> LOWER(@parent_col_type) OR @child_col_unsigned <> @parent_col_unsigned,
-    'SELECT * FROM `M007_ERR_INCOMPATIBLE_CATEGORY_ID_TYPES`',
+-- 1c. Confirm categories.category_id is canonical signed INT (not BIGINT/SMALLINT/UNSIGNED)
+SET @parent_actual_tag := LEFT(
+    CONCAT(LOWER(COALESCE(@parent_col_type, 'unknown')), IF(COALESCE(@parent_col_unsigned, 0) = 1, '_unsigned', '_signed')),
+    16
+);
+SET @sql_007_g3p := IF(
+    LOWER(@parent_col_type) NOT IN ('int', 'integer') OR @parent_col_unsigned <> 0,
+    CONCAT('SELECT * FROM `m007_categories_category_id_', @parent_actual_tag, '_exp_int_signed`'),
     'SELECT 1'
 );
-PREPARE stmt_007_g3 FROM @sql_007_g3;
-EXECUTE stmt_007_g3;
-DEALLOCATE PREPARE stmt_007_g3;
+PREPARE stmt_007_g3p FROM @sql_007_g3p;
+EXECUTE stmt_007_g3p;
+DEALLOCATE PREPARE stmt_007_g3p;
+
+-- 1d. Confirm complaints.category_id is canonical signed INT before any DDL
+SET @child_actual_tag := LEFT(
+    CONCAT(LOWER(COALESCE(@child_col_type, 'unknown')), IF(COALESCE(@child_col_unsigned, 0) = 1, '_unsigned', '_signed')),
+    16
+);
+SET @sql_007_g3c := IF(
+    LOWER(@child_col_type) NOT IN ('int', 'integer') OR @child_col_unsigned <> 0,
+    CONCAT('SELECT * FROM `m007_complaints_category_id_', @child_actual_tag, '_exp_int_signed`'),
+    'SELECT 1'
+);
+PREPARE stmt_007_g3c FROM @sql_007_g3c;
+EXECUTE stmt_007_g3c;
+DEALLOCATE PREPARE stmt_007_g3c;
 
 -- 1d. Detect unsupported composite FKs involving complaints.category_id or categories
 SET @composite_cat_fk_count := (
@@ -294,6 +314,38 @@ DEALLOCATE PREPARE stmt_007_add;
 -- ---------------------------------------------------------------------
 -- 7. Independent Post-DDL Metadata Verification
 -- ---------------------------------------------------------------------
+SET @post_parent_type := (
+    SELECT DATA_TYPE
+    FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'categories'
+      AND COLUMN_NAME = 'category_id'
+    LIMIT 1
+);
+SET @post_parent_unsigned := (
+    SELECT IF(LOCATE('unsigned', LOWER(COLUMN_TYPE)) > 0, 1, 0)
+    FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'categories'
+      AND COLUMN_NAME = 'category_id'
+    LIMIT 1
+);
+SET @post_child_type := (
+    SELECT DATA_TYPE
+    FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'complaints'
+      AND COLUMN_NAME = 'category_id'
+    LIMIT 1
+);
+SET @post_child_unsigned := (
+    SELECT IF(LOCATE('unsigned', LOWER(COLUMN_TYPE)) > 0, 1, 0)
+    FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'complaints'
+      AND COLUMN_NAME = 'category_id'
+    LIMIT 1
+);
 SET @post_nullable := (
     SELECT IS_NULLABLE
     FROM information_schema.COLUMNS
@@ -362,7 +414,11 @@ SET @post_update_rule := (
 );
 
 SET @sql_007_postverify := IF(
-    UPPER(COALESCE(@post_nullable, 'YES')) <> 'NO'
+    LOWER(COALESCE(@post_parent_type, '')) NOT IN ('int', 'integer')
+    OR COALESCE(@post_parent_unsigned, 1) <> 0
+    OR LOWER(COALESCE(@post_child_type, '')) NOT IN ('int', 'integer')
+    OR COALESCE(@post_child_unsigned, 1) <> 0
+    OR UPPER(COALESCE(@post_nullable, 'YES')) <> 'NO'
     OR @post_exact_fk_count <> 1
     OR @post_fk_col_count <> 1
     OR @post_unexpected_cat_fks <> 0

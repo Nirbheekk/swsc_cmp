@@ -20,6 +20,7 @@ putenv('SWSC_MAIL_MODE=log');
 
 require_once __DIR__ . '/../../includes/db.php';
 require_once __DIR__ . '/../../includes/db_privilege_policy.php';
+require_once __DIR__ . '/../../includes/php_version_policy.php';
 
 $passed = 0;
 $failed = 0;
@@ -279,5 +280,40 @@ try {
     $adminConn->close();
 }
 
-echo "\nPreflight privilege test summary: PASSED=$passed FAILED=$failed\n";
+echo "\n=== PART 3: Strict-Production PHP Version Policy Tests ===\n";
+
+$phpCases = [
+    ['ver' => '7.4.33',     'strict' => 'FAIL', 'dev' => 'FAIL',    'label' => 'PHP 7.4.33 (< 8.0) -> strict FAIL, dev FAIL'],
+    ['ver' => '8.0.30',     'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.0.30 -> strict FAIL, dev WARNING'],
+    ['ver' => '8.1.31',     'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.1.31 -> strict FAIL, dev WARNING'],
+    ['ver' => '8.2.28',     'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.2.28 -> strict FAIL, dev WARNING'],
+    ['ver' => '8.3.19',     'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.3.19 -> strict FAIL, dev WARNING'],
+    ['ver' => '8.4.6',      'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.4.6 -> strict FAIL, dev WARNING'],
+    ['ver' => '8.5.0',      'strict' => 'PASS', 'dev' => 'PASS',    'label' => 'PHP 8.5.0 -> strict PASS, dev PASS'],
+    ['ver' => '8.5.13',     'strict' => 'PASS', 'dev' => 'PASS',    'label' => 'PHP 8.5.13 -> strict PASS, dev PASS'],
+    ['ver' => '8.5.13-rc1', 'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.5.13-rc1 (pre-release) -> strict FAIL, dev WARNING'],
+    ['ver' => '8.6.0',      'strict' => 'PASS', 'dev' => 'PASS',    'label' => 'PHP 8.6.0 -> strict PASS, dev PASS'],
+    ['ver' => '8.6.2',      'strict' => 'PASS', 'dev' => 'PASS',    'label' => 'PHP 8.6.2 -> strict PASS, dev PASS'],
+    ['ver' => '8.7.0',      'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 8.7.0 (unapproved future line) -> strict FAIL, dev WARNING'],
+    ['ver' => '9.0.0',      'strict' => 'FAIL', 'dev' => 'WARNING', 'label' => 'PHP 9.0.0 (unapproved major) -> strict FAIL, dev WARNING'],
+    ['ver' => 'invalid',    'strict' => 'FAIL', 'dev' => 'FAIL',    'label' => 'Malformed version string -> strict FAIL, dev FAIL'],
+];
+
+foreach ($phpCases as $pc) {
+    $resStrict = evaluatePhpVersionPolicy($pc['ver'], true);
+    $resDev    = evaluatePhpVersionPolicy($pc['ver'], false);
+    $hasMetadata = (
+        strpos($resStrict['detail'], $pc['ver']) !== false
+        && strpos($resStrict['detail'], '8.5.x') !== false
+        && strpos($resStrict['detail'], '8.6.x') !== false
+        && strpos($resStrict['detail'], $pc['strict']) !== false
+        && ($pc['strict'] === 'PASS' || $resStrict['remediation'] !== '')
+    );
+    pAssert(
+        $resStrict['status'] === $pc['strict'] && $resDev['status'] === $pc['dev'] && $hasMetadata,
+        $pc['label']
+    );
+}
+
+echo "\nPreflight privilege & PHP version policy test summary: PASSED=$passed FAILED=$failed\n";
 exit($failed > 0 ? 1 : 0);

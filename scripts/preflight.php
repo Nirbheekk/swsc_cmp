@@ -51,13 +51,11 @@ echo "========================================================================\n
 echo "SWSC CMP Production Preflight Checker (" . ($strictProd ? 'STRICT PRODUCTION' : 'STANDARD') . ", DB Policy: " . strtoupper($dbPolicy) . ")\n";
 echo "========================================================================\n";
 
-// 1. PHP Version
-$phpVer = PHP_VERSION;
-if (version_compare($phpVer, '8.0.0', '>=')) {
-    reportCheck('PASS', 'PHP Version', $phpVer . ' (>= 8.0.0)');
-} else {
-    reportCheck('FAIL', 'PHP Version', $phpVer . ' (requires PHP 8.0+)');
-}
+require_once __DIR__ . '/../includes/php_version_policy.php';
+
+// 1. PHP Version (semantic policy: PHP 8.5.x recommended or PHP 8.6.x)
+$phpPolicyRes = evaluatePhpVersionPolicy(PHP_VERSION, $strictProd);
+reportCheck($phpPolicyRes['status'], 'PHP Version', $phpPolicyRes['detail']);
 
 // 2. Required PHP Extensions (matching actual runtime usage: mysqli, finfo, PHPMailer TLS/OpenSSL, mbstring, json, session, getimagesize)
 $requiredExts = ['mysqli', 'fileinfo', 'openssl', 'mbstring', 'json', 'session', 'ctype', 'filter'];
@@ -86,6 +84,7 @@ $requiredFiles = [
     'delete_complaint.php',
     'includes/db.php',
     'includes/db_privilege_policy.php',
+    'includes/php_version_policy.php',
     'includes/header.php',
     'includes/footer.php',
     'includes/mail_config.example.php',
@@ -221,27 +220,39 @@ if ($dbConnected && $conn instanceof mysqli) {
         ['users', 'reset_email_sent'],
         ['users', 'reset_delivery_state'],
         ['users', 'reset_requested_at'],
+        ['categories', 'category_id'],
         ['complaints', 'tracking_token'],
         ['complaints', 'category_id'],
         ['complaints', 'public_resolution_message'],
         ['complaint_status_history', 'public_message'],
     ];
     $colStmt = $conn->prepare(
-        'SELECT IS_NULLABLE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?'
+        'SELECT IS_NULLABLE, DATA_TYPE, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?'
     );
     $missingCols = [];
     $tokenNullable = false;
     $categoryNullable = false;
+    $categoryTypeIssues = [];
     foreach ($expectedCols as [$tbl, $col]) {
         $colStmt->bind_param('sss', $dbNameVal, $tbl, $col);
         $colStmt->execute();
         $cr = $colStmt->get_result()->fetch_assoc();
         if (!$cr) {
             $missingCols[] = "$tbl.$col";
-        } elseif ($tbl === 'complaints' && $col === 'tracking_token' && strtoupper((string)$cr['IS_NULLABLE']) === 'YES') {
-            $tokenNullable = true;
-        } elseif ($tbl === 'complaints' && $col === 'category_id' && strtoupper((string)$cr['IS_NULLABLE']) === 'YES') {
-            $categoryNullable = true;
+        } else {
+            if ($tbl === 'complaints' && $col === 'tracking_token' && strtoupper((string)$cr['IS_NULLABLE']) === 'YES') {
+                $tokenNullable = true;
+            }
+            if ($tbl === 'complaints' && $col === 'category_id' && strtoupper((string)$cr['IS_NULLABLE']) === 'YES') {
+                $categoryNullable = true;
+            }
+            if (($tbl === 'categories' || $tbl === 'complaints') && $col === 'category_id') {
+                $dt = strtolower((string)$cr['DATA_TYPE']);
+                $ct = strtolower((string)$cr['COLUMN_TYPE']);
+                if (!in_array($dt, ['int', 'integer'], true) || strpos($ct, 'unsigned') !== false) {
+                    $categoryTypeIssues[] = "{$tbl}.{$col} is {$ct} (expected signed int)";
+                }
+            }
         }
     }
 
@@ -291,6 +302,7 @@ if ($dbConnected && $conn instanceof mysqli) {
     if (
         count($missingTables) === 0
         && count($missingCols) === 0
+        && count($categoryTypeIssues) === 0
         && !$tokenNullable
         && !$categoryNullable
         && $fkRule === 'SET NULL'
@@ -300,7 +312,7 @@ if ($dbConnected && $conn instanceof mysqli) {
         reportCheck(
             'PASS',
             'Database Migrations (001-007)',
-            'All 8 tables, required columns, NOT NULL tracking_token & category_id, users FK SET NULL, and categories.category_id FK RESTRICT/RESTRICT verified.'
+            'All 8 tables, required columns, canonical signed INT category_id, NOT NULL tracking_token & category_id, users FK SET NULL, and categories.category_id FK RESTRICT/RESTRICT verified.'
         );
     } else {
         $issues = [];
@@ -309,6 +321,9 @@ if ($dbConnected && $conn instanceof mysqli) {
         }
         if (count($missingCols) > 0) {
             $issues[] = 'missing columns: ' . implode(', ', $missingCols);
+        }
+        if (count($categoryTypeIssues) > 0) {
+            $issues[] = implode('; ', $categoryTypeIssues);
         }
         if ($tokenNullable) {
             $issues[] = 'complaints.tracking_token is still nullable';

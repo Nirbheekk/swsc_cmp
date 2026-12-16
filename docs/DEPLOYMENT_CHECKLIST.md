@@ -69,7 +69,8 @@ The production ZIP (`dist/swsc_cmp-production-FINAL.zip`) deliberately omits sec
    # Explicit opt-in live staging SMTP verification (approved test inbox only):
    php scripts/preflight.php --send-test-email=approved-staging-inbox@example.com
    ```
-   - `[FAIL]`: Hard policy violation (e.g., default `admin123` password, global or DDL DB grants on runtime account, missing required runtime DML grant, missing migrations, unwritable private storage).
+   - `[FAIL]`: Hard policy violation (e.g., unsupported PHP version outside `8.5.x` / `8.6.x` GA in `--strict-production`, default `admin123` password, global or DDL DB grants on runtime account, missing required runtime DML grant, missing migrations or non-canonical category ID types, unwritable private storage).
+   - **Strict PHP Version Policy (`includes/php_version_policy.php`)**: `--strict-production` uses semantic version parsing and passes **only** stable GA releases on **PHP 8.5.x** (recommended) or **PHP 8.6.x**; PHP `8.0.x`–`8.4.x`, pre-release builds (`alpha`/`beta`/`rc`/`dev`), and unvalidated `8.7+` fail with nonzero exit code and remediation guidance. Non-strict local development runs emit `[WARNING]` on PHP `8.0`–`8.4` (and never claim staging/production readiness).
    - `[NOT VERIFIED]`: Grant inspection could not complete (e.g., `SHOW GRANTS` denied) — **never treated as PASS**; run the printed manual `SHOW GRANTS FOR '<user>'@'<host>';` SQL as a DBA to verify.
    - `[NOT TESTED]`: Live SMTP test was not invoked. Note that SMTP acceptance confirms only that the mail server accepted the message for processing; it does not prove final inbox delivery.
    - Confirm `scripts/preflight.php` returns HTTP 403 over the web server.
