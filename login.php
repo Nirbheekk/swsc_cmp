@@ -3,6 +3,9 @@ require_once __DIR__ . '/includes/db.php';
 $pageTitle = 'Login - SWSC Portal';
 
 if (isset($_SESSION['user_id']) && isset($_SESSION['role']) && isValidRole((string)$_SESSION['role'])) {
+    if (!empty($_SESSION['must_change_password'])) {
+        safeRedirect('change_password.php');
+    }
     redirectByRole((string)$_SESSION['role']);
 }
 
@@ -45,6 +48,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                         $_SESSION['session_version'] = (int)$user['session_version'];
                         $_SESSION['last_activity'] = time();
                         $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+                        $mustRotate = ((string)$user['role'] === 'admin' && isDefaultAdminPasswordHash((string)$user['password']));
+                        $_SESSION['must_change_password'] = $mustRotate;
+                        if ($mustRotate) {
+                            logSecurityEvent('DEFAULT_ADMIN_PASSWORD_ROTATION_REQUIRED', 'user_id=' . (int)$user['user_id']);
+                            safeRedirect('change_password.php');
+                        }
                         redirectByRole((string)$user['role']);
                     }
                 }

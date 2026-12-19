@@ -18,6 +18,11 @@ if (!isset($_SESSION['user_id']) || !isset($_SESSION['role']) || !isValidRole((s
     header('Content-Type: text/plain; charset=UTF-8');
     exit('Authentication required.');
 }
+if (!empty($_SESSION['must_change_password'])) {
+    http_response_code(403);
+    header('Content-Type: text/plain; charset=UTF-8');
+    exit('Password rotation required.');
+}
 
 $rawId = (string)($_GET['id'] ?? '');
 if ($rawId === '' || !ctype_digit($rawId) || (int)$rawId <= 0) {

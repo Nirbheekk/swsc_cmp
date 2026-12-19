@@ -15,6 +15,9 @@ if (!isset($_SESSION['user_id']) || !isset($_SESSION['role']) || !in_array($_SES
     if (!isset($_SESSION['user_id'])) {
         safeRedirect('login.php');
     }
+    if (!empty($_SESSION['must_change_password'])) {
+        safeRedirect('change_password.php');
+    }
     safeRedirect(dashboardPathForRole((string)$_SESSION['role']));
 }
 

@@ -224,10 +224,10 @@ if (isset($_SESSION['user_id'])) {
         session_regenerate_id(true);
         $_SESSION['auth_error'] = 'Your session has expired due to inactivity. Please log in again.';
     } else {
-        // Verify active account status and session_version on every authenticated request
+        // Verify active account status, session_version, and forced default-admin password rotation
         $svUid = (int)$_SESSION['user_id'];
         $svSession = (int)($_SESSION['session_version'] ?? -1);
-        $svStmt = $conn->prepare('SELECT session_version, is_active, role, full_name, email FROM users WHERE user_id = ? LIMIT 1');
+        $svStmt = $conn->prepare('SELECT session_version, is_active, role, full_name, email, password FROM users WHERE user_id = ? LIMIT 1');
         $svStmt->bind_param('i', $svUid);
         $svStmt->execute();
         $svRow = $svStmt->get_result()->fetch_assoc();
@@ -241,6 +241,10 @@ if (isset($_SESSION['user_id'])) {
             $_SESSION['role'] = (string)$svRow['role'];
             $_SESSION['full_name'] = (string)$svRow['full_name'];
             $_SESSION['email'] = (string)$svRow['email'];
+            $_SESSION['must_change_password'] = (
+                (string)$svRow['role'] === 'admin'
+                && isDefaultAdminPasswordHash((string)$svRow['password'])
+            );
         }
     }
 }
@@ -283,9 +287,31 @@ function redirectByRole(?string $role): void {
     safeRedirect(dashboardPathForRole($role));
 }
 
+/** Detect whether a stored password hash matches the seeded default admin credential */
+function isDefaultAdminPasswordHash(string $storedHash): bool {
+    if ($storedHash === '') {
+        return false;
+    }
+    if (password_verify('admin123', $storedHash)) {
+        return true;
+    }
+    if (preg_match('/^[a-f0-9]{32}$/i', $storedHash) === 1 && hash_equals(strtolower($storedHash), md5('admin123'))) {
+        return true;
+    }
+    return false;
+}
+
+/** Check whether a candidate plaintext password is a known forbidden default credential */
+function isForbiddenDefaultPassword(string $plainPassword): bool {
+    return strcasecmp(trim($plainPassword), 'admin123') === 0;
+}
+
 function checkRole($allowedRoles, string $prefix = '../'): void {
     if (!isset($_SESSION['user_id']) || !isset($_SESSION['role']) || !isValidRole((string)$_SESSION['role'])) {
         safeRedirect($prefix . 'login.php');
+    }
+    if (!empty($_SESSION['must_change_password'])) {
+        safeRedirect($prefix . 'change_password.php');
     }
     if (!in_array($_SESSION['role'], (array)$allowedRoles, true)) {
         http_response_code(403);
@@ -1388,6 +1414,18 @@ function getMailEncryption(): string {
     return strtolower((string)getAppConfig('MAIL_SMTP_SECURE', 'tls'));
 }
 
+/** Resolve SMTP From address (supports SWSC_MAIL_FROM_ADDRESS, SWSC_MAIL_FROM, MAIL_FROM, or MAIL_USERNAME) */
+function getMailFromAddress(string $fallback = ''): string {
+    foreach (['SWSC_MAIL_FROM_ADDRESS', 'SWSC_MAIL_FROM'] as $envName) {
+        $v = getenv($envName);
+        if ($v !== false && trim((string)$v) !== '') {
+            return trim((string)$v);
+        }
+    }
+    $cfg = trim((string)getAppConfig('MAIL_FROM', ''));
+    return $cfg !== '' ? $cfg : $fallback;
+}
+
 /**
  * Detailed email sender returning classified SMTP outcome:
  *   - 'accepted': SMTP server accepted message for processing (does not guarantee final inbox delivery)
@@ -1445,7 +1483,7 @@ function sendEmailDetailed(string $to, string $subject, string $body): array {
     $mailUser = (string)getAppConfig('MAIL_USERNAME', '');
     $mailPass = (string)getAppConfig('MAIL_PASSWORD', '');
     $mailSecure = getMailEncryption();
-    $mailFrom = (string)getAppConfig('MAIL_FROM', $mailUser);
+    $mailFrom = getMailFromAddress($mailUser);
     $mailFromName = (string)getAppConfig('MAIL_FROM_NAME', 'SWSC Complaint Portal');
 
     if ($mailHost === '' || ($mailAuth && ($mailUser === '' || $mailPass === ''))) {
@@ -1467,6 +1505,13 @@ function sendEmailDetailed(string $to, string $subject, string $body): array {
         $mail->SMTPSecure = $mailSecure;
         $mail->Port       = $mailPort;
         $mail->Timeout    = 10;
+        $mail->SMTPOptions = [
+            'ssl' => [
+                'verify_peer'       => true,
+                'verify_peer_name'  => true,
+                'allow_self_signed' => false,
+            ],
+        ];
 
         $mail->setFrom($mailFrom, $mailFromName);
         foreach ($recipients as $r) {

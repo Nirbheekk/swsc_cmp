@@ -210,6 +210,10 @@ pAssert(
 echo "\n=== PART 2: Live MariaDB Disposable Account Verification ===\n";
 
 $privDb = 'swsc_cmp_priv_test';
+if (in_array(strtolower($privDb), ['swsc_cmp_db', 'swsc_cmp_db_restore_test', 'swsc_cmp_db_app_test'], true)) {
+    fwrite(STDERR, "REFUSING TO TARGET PROTECTED DATABASE $privDb\n");
+    exit(1);
+}
 $suffix = bin2hex(random_bytes(3));
 $uRuntime = 'swsc_rt_' . $suffix;
 $uGlobSel = 'swsc_gs_' . $suffix;

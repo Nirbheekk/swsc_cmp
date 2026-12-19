@@ -5,6 +5,9 @@ sendNoStoreHeaders();
 if (!isset($_SESSION['user_id']) || !isset($_SESSION['role']) || !isValidRole((string)$_SESSION['role'])) {
     safeRedirect('login.php');
 }
+if (!empty($_SESSION['must_change_password'])) {
+    safeRedirect('change_password.php');
+}
 
 $uid = (int)$_SESSION['user_id'];
 $role = (string)$_SESSION['role'];

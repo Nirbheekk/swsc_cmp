@@ -111,6 +111,7 @@ try {
         'swsc_cmp/logout.php',
         'swsc_cmp/forgot_password.php',
         'swsc_cmp/reset_password.php',
+        'swsc_cmp/change_password.php',
         'swsc_cmp/accept_invite.php',
         'swsc_cmp/track.php',
         'swsc_cmp/attachment.php',

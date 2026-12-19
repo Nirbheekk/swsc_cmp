@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { spawn } from 'child_process';
-import { clearLoginAttempts, PHP_BIN, PROJECT_ROOT, queryRows, TEST_DB_NAME, TEST_USERS } from '../helpers/db';
+import { clearLoginAttempts, getDbConnection, PHP_BIN, phpHashPassword, PROJECT_ROOT, queryRows, TEST_DB_NAME, TEST_USERS } from '../helpers/db';
 import { loginAs } from '../helpers/auth';
 
 test.describe('Authentication - Login & Session', () => {
@@ -100,6 +100,93 @@ test.describe('Authentication - Login & Session', () => {
       await context.close();
     } finally {
       proc.kill();
+    }
+  });
+
+  test('forces first-login password change for admin using default admin123 and blocks admin routes until rotated', async ({ page, browser }) => {
+    const conn = await getDbConnection();
+    const defaultAdminEmail = `default_admin_${Date.now()}@test.swsc.local`;
+    const defaultHash = phpHashPassword('admin123');
+    const rotatedPass = 'RotatedAdmin99!';
+    let uid = 0;
+    const secondContext = await browser.newContext();
+    const secondPage = await secondContext.newPage();
+
+    try {
+      const [ins]: any = await conn.execute(
+        "INSERT INTO users (full_name, email, password, phone, role, session_version, is_active) VALUES ('Default Admin Test', ?, ?, '01-5550999', 'admin', 1, 1)",
+        [defaultAdminEmail, defaultHash]
+      );
+      uid = Number(ins.insertId);
+
+      // Open a second concurrent session as the same default admin (must be invalidated after rotation)
+      await loginAs(secondPage, defaultAdminEmail, 'admin123');
+      await expect(secondPage).toHaveURL(/change_password\.php/);
+
+      // Logging in with default admin123 must force redirect to change_password.php with Cache-Control: no-store
+      await loginAs(page, defaultAdminEmail, 'admin123');
+      await expect(page).toHaveURL(/change_password\.php/);
+      await expect(page.locator('[data-testid="forced-password-banner"]')).toBeVisible();
+      const cpResp = await page.goto('/change_password.php');
+      expect(cpResp?.headers()['cache-control'] || '').toContain('no-store');
+
+      // Direct navigation to admin routes, complaint details, and edit/delete endpoints must stay blocked until rotated
+      await page.goto('/admin/dashboard.php');
+      await expect(page).toHaveURL(/change_password\.php/);
+      await page.goto('/admin/users.php');
+      await expect(page).toHaveURL(/change_password\.php/);
+      await page.goto('/complaint_detail.php?id=1');
+      await expect(page).toHaveURL(/change_password\.php/);
+      await page.goto('/edit_complaint.php?id=1');
+      await expect(page).toHaveURL(/change_password\.php/);
+
+      const attBlocked = await page.context().request.get('/attachment.php?id=1');
+      expect(attBlocked.status()).toBe(403);
+
+      // Forged POST without CSRF token must be rejected
+      const forgedCp = await page.context().request.post('/change_password.php', {
+        form: { current_password: 'admin123', new_password: rotatedPass, confirm_password: rotatedPass },
+      });
+      expect(forgedCp.status()).toBe(403);
+
+      // Reusing admin123 must be rejected
+      await page.fill('input[name="current_password"]', 'admin123');
+      await page.fill('input[name="new_password"]', 'admin123');
+      await page.fill('input[name="confirm_password"]', 'admin123');
+      await page.click('[data-testid="change-password-submit"]');
+      await expect(page.locator('[data-testid="change-password-error"]')).toBeVisible();
+
+      // Setting a strong unique password rotates hash, increments session_version, invalidates second session, and unlocks admin dashboard
+      await page.fill('input[name="current_password"]', 'admin123');
+      await page.fill('input[name="new_password"]', rotatedPass);
+      await page.fill('input[name="confirm_password"]', rotatedPass);
+      await page.click('[data-testid="change-password-submit"]');
+      await expect(page).toHaveURL(/admin\/dashboard\.php/);
+
+      const [rows]: any = await conn.execute('SELECT session_version FROM users WHERE user_id = ?', [uid]);
+      expect(Number(rows[0].session_version)).toBe(2);
+
+      // Second session must be invalidated on next request
+      await secondPage.goto('/admin/dashboard.php');
+      await expect(secondPage).toHaveURL(/login\.php/);
+
+      // Old default password must no longer work; rotated password succeeds directly to admin dashboard
+      await page.context().clearCookies();
+      await page.goto('/login.php');
+      await page.fill('input[name="email"]', defaultAdminEmail);
+      await page.fill('input[name="password"]', 'admin123');
+      await page.click('[data-testid="login-submit"]');
+      await expect(page).toHaveURL(/login\.php/);
+      await expect(page.locator('[data-testid="login-error"]')).toBeVisible();
+
+      await loginAs(page, defaultAdminEmail, rotatedPass);
+      await expect(page).toHaveURL(/admin\/dashboard\.php/);
+    } finally {
+      await secondContext.close();
+      if (uid > 0) {
+        await conn.execute('DELETE FROM users WHERE user_id = ?', [uid]);
+      }
+      await conn.end();
     }
   });
 });

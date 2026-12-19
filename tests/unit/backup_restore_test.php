@@ -17,6 +17,10 @@ if (PHP_SAPI !== 'cli') {
 putenv('SWSC_DB_NAME=swsc_cmp_test_db');
 putenv('SWSC_MAIL_MODE=log');
 require_once __DIR__ . '/../../includes/db.php';
+if (in_array(strtolower(DB_NAME), ['swsc_cmp_db', 'swsc_cmp_db_restore_test', 'swsc_cmp_db_app_test'], true)) {
+    fwrite(STDERR, "REFUSING TO RUN BACKUP TEST AGAINST PROTECTED DATABASE " . DB_NAME . "\n");
+    exit(1);
+}
 
 $passed = 0;
 $failed = 0;

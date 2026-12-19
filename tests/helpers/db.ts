@@ -3,7 +3,19 @@ import fs from 'fs';
 import path from 'path';
 import { execFileSync } from 'child_process';
 
+export const PROTECTED_DATABASES = [
+  'swsc_cmp_db',
+  'swsc_cmp_db_restore_test',
+  'swsc_cmp_db_app_test',
+] as const;
+
 export const TEST_DB_NAME = process.env.SWSC_DB_NAME || 'swsc_cmp_test_db';
+
+export function assertNotProtectedDatabase(dbName: string): void {
+  if ((PROTECTED_DATABASES as readonly string[]).includes(dbName.trim().toLowerCase())) {
+    throw new Error(`REFUSING to target or drop protected database: ${dbName}`);
+  }
+}
 export const DB_CONFIG = {
   host: process.env.SWSC_DB_HOST || 'localhost',
   port: Number(process.env.SWSC_DB_PORT || 3306),
@@ -68,10 +80,12 @@ export function phpHashPassword(password: string): string {
 }
 
 export async function getDbConnection(): Promise<Connection> {
+  assertNotProtectedDatabase(TEST_DB_NAME);
   return mysql.createConnection(DB_CONFIG);
 }
 
 export async function resetAndSeedTestDatabase(): Promise<void> {
+  assertNotProtectedDatabase(TEST_DB_NAME);
   const adminConn = await mysql.createConnection({
     host: DB_CONFIG.host,
     port: DB_CONFIG.port,

@@ -307,6 +307,14 @@ $dbs = [
     't_pu_cs'   => 'swsc_sp_t_pu_cs',
 ];
 
+$protectedDbs = ['swsc_cmp_db', 'swsc_cmp_db_restore_test', 'swsc_cmp_db_app_test'];
+foreach ($dbs as $d) {
+    if (in_array(strtolower($d), $protectedDbs, true)) {
+        fwrite(STDERR, "REFUSING TO TARGET PROTECTED DATABASE $d\n");
+        exit(1);
+    }
+}
+
 try {
     foreach ($dbs as $d) {
         $adminConn->query("DROP DATABASE IF EXISTS `$d`");

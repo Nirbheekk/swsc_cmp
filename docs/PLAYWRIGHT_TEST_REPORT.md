@@ -9,13 +9,13 @@
 
 | Metric | Count |
 |---|---|
-| **PHP Syntax Lint (`php -l`, strict `E_ALL`)** | **40 / 40 PASS (0 errors, 0 warnings under PHP 8.5.13 & PHP 8.6.0)** |
+| **PHP Syntax Lint (`php -l`, strict `E_ALL`)** | **41 / 41 PASS (0 errors, 0 warnings under PHP 8.5.13 & PHP 8.6.0)** |
 | **Schema Parity & Migration 007 (`tests/unit/schema_parity_test.php`)** | **35 / 35 PASS on MariaDB 11.8.10 LTS & 35 / 35 PASS on MariaDB 11.4.14 LTS** |
-| **PHP Security & Reset Unit Tests (`tests/unit/security_unit_tests.php`)** | **55 / 55 PASS across all 4 PHP 8.5/8.6 × MariaDB 11.8/11.4 cells** |
+| **PHP Security & Reset Unit Tests (`tests/unit/security_unit_tests.php`)** | **60 / 60 PASS on PHP 8.5.13 & PHP 8.6.0 × MariaDB 11.8.10 LTS** |
 | **Preflight DB Privilege & PHP Version Policy Tests (`tests/unit/preflight_privilege_tests.php`)** | **68 / 68 PASS across all 4 PHP 8.5/8.6 × MariaDB 11.8/11.4 cells** |
 | **Disposable Backup/Restore & Upload Migrator Drill (`tests/unit/backup_restore_test.php`)** | **27 / 27 PASS across all 4 PHP 8.5/8.6 × MariaDB 11.8/11.4 cells** |
 | **TypeScript Check (`tsc --noEmit`)** | **0 errors** |
-| **Playwright Full E2E Matrix (4 cells × 55 tests = 220 runs)** | **55/55 PASS on PHP 8.5.13 × MariaDB 11.8.10 · 55/55 PASS on PHP 8.6.0 × MariaDB 11.8.10 · 55/55 PASS on PHP 8.5.13 × MariaDB 11.4.14 · 55/55 PASS on PHP 8.6.0 × MariaDB 11.4.14 (0 PHP warnings)** |
+| **Playwright Full E2E Suite** | **56 / 56 PASS on PHP 8.5.13 × MariaDB 11.8.10 (incl. forced default-admin password rotation, multi-session invalidation, `no-store`, and CSRF checks; 0 PHP warnings)** |
 | **Browser CSP Violations & Console Errors** | **0** |
 | **Live External Gmail SMTP Test** | **NOT TESTED / BLOCKED** (pending App Password rotation & approved staging test mailbox; use `php scripts/preflight.php --send-test-email=<approved-inbox>`) |
 

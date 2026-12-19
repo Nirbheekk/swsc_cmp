@@ -87,6 +87,7 @@ $requiredFiles = [
     'logout.php',
     'forgot_password.php',
     'reset_password.php',
+    'change_password.php',
     'accept_invite.php',
     'track.php',
     'attachment.php',
@@ -466,8 +467,8 @@ $mailEnc = function_exists('getMailEncryption') ? getMailEncryption() : 'tls';
 $mailUserSet = trim((string)(function_exists('getAppConfig') ? getAppConfig('MAIL_USERNAME', '') : '')) !== ''
     && trim((string)getAppConfig('MAIL_USERNAME', '')) !== 'your-email@example.com';
 $mailPassSet = trim((string)(function_exists('getAppConfig') ? getAppConfig('MAIL_PASSWORD', '') : '')) !== '';
-$mailFromSet = trim((string)(function_exists('getAppConfig') ? getAppConfig('MAIL_FROM', '') : '')) !== ''
-    && trim((string)getAppConfig('MAIL_FROM', '')) !== 'your-email@example.com';
+$mailFromVal = function_exists('getMailFromAddress') ? getMailFromAddress('') : trim((string)(function_exists('getAppConfig') ? getAppConfig('MAIL_FROM', '') : ''));
+$mailFromSet = $mailFromVal !== '' && $mailFromVal !== 'your-email@example.com';
 $envPasswordUsed = (getenv('SWSC_MAIL_PASSWORD') !== false && trim((string)getenv('SWSC_MAIL_PASSWORD')) !== '');
 $localConfigPresent = is_file($projectRoot . DIRECTORY_SEPARATOR . 'includes' . DIRECTORY_SEPARATOR . 'mail_config.php');
 

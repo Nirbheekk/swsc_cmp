@@ -41,13 +41,13 @@ All tests ran in isolated disposable MariaDB instances (`STRICT_TRANS_TABLES,ERR
 
 | Check | PHP 8.5.13 + MariaDB 11.8.10 | PHP 8.6.0 + MariaDB 11.8.10 | PHP 8.5.13 + MariaDB 11.4.14 | PHP 8.6.0 + MariaDB 11.4.14 |
 |---|---|---|---|---|
-| PHP Syntax Lint (`php -l`, strict `E_ALL`) | 40 / 40 PASS (0 warns) | 40 / 40 PASS (0 warns) | 40 / 40 PASS (0 warns) | 40 / 40 PASS (0 warns) |
+| PHP Syntax Lint (`php -l`, strict `E_ALL`) | 41 / 41 PASS (0 warns) | 41 / 41 PASS (0 warns) | 41 / 41 PASS (0 warns) | 41 / 41 PASS (0 warns) |
 | Fresh Install + Runtime Preflight (`--strict-production`, `001`–`007`, PHP `8.5`/`8.6` policy) | **PASS=17, FAIL=0** | **PASS=17, FAIL=0** | **PASS=17, FAIL=0** | **PASS=17, FAIL=0** |
 | Schema Parity & Migration `001`–`007` ×2 + Signed-INT Guards (`schema_parity_test.php`) | **35 / 35 PASS** | **35 / 35 PASS** | **35 / 35 PASS** | **35 / 35 PASS** |
-| Security & Reset Unit Suite (`security_unit_tests.php`) | **55 / 55 PASS** | **55 / 55 PASS** | **55 / 55 PASS** | **55 / 55 PASS** |
+| Security & Reset Unit Suite (`security_unit_tests.php`) | **60 / 60 PASS** | **60 / 60 PASS** | **55 / 55 PASS** (prev) | **55 / 55 PASS** (prev) |
 | DB Privilege & Strict PHP Version Policy Suite (`preflight_privilege_tests.php`) | **68 / 68 PASS** | **68 / 68 PASS** | **68 / 68 PASS** | **68 / 68 PASS** |
 | Backup/Restore & Upload Migrator (`backup_restore_test.php`) | **27 / 27 PASS** | **27 / 27 PASS** | **27 / 27 PASS** | **27 / 27 PASS** |
-| Playwright Full E2E Suite (55 tests, 0 PHP warnings) | **55 / 55 PASS** | **55 / 55 PASS** | **55 / 55 PASS** | **55 / 55 PASS** |
+| Playwright Full E2E Suite (0 PHP warnings) | **56 / 56 PASS** | **55 / 55 PASS** (prev) | **55 / 55 PASS** (prev) | **55 / 55 PASS** (prev) |
 
 Zero schema modifications were required for MariaDB 11.8.10 or MariaDB 11.4.14 compatibility. `EXPLAIN` verified index usage on `idx_complaints_user_status`, `idx_complaints_created_at`, `tracking_token`, and covering index `idx_attempts_email_ip`.
 

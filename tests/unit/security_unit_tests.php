@@ -6,15 +6,17 @@ declare(strict_types=1);
  * Runs exclusively against SWSC_DB_NAME=swsc_cmp_test_db (never the live database).
  */
 
-putenv('SWSC_DB_NAME=' . (getenv('SWSC_DB_NAME') ?: 'swsc_cmp_test_db'));
+$targetDb = (string)(getenv('SWSC_DB_NAME') ?: 'swsc_cmp_test_db');
+$protectedDbs = ['swsc_cmp_db', 'swsc_cmp_db_restore_test', 'swsc_cmp_db_app_test'];
+if (in_array(strtolower(trim($targetDb)), $protectedDbs, true)) {
+    fwrite(STDERR, "REFUSING TO RUN UNIT TESTS AGAINST PROTECTED DATABASE " . $targetDb . "\n");
+    exit(1);
+}
+
+putenv('SWSC_DB_NAME=' . $targetDb);
 putenv('SWSC_MAIL_MODE=log');
 
 require_once __DIR__ . '/../../includes/db.php';
-
-if (DB_NAME === 'swsc_cmp_db') {
-    fwrite(STDERR, "REFUSING TO RUN UNIT TESTS AGAINST LIVE DATABASE swsc_cmp_db\n");
-    exit(1);
-}
 
 $passed = 0;
 $failed = 0;
@@ -459,6 +461,13 @@ $svAfterAdmRace = (int)$conn->query("SELECT session_version FROM users WHERE use
 assertTrue($admStatuses === ['already_active', 'sent'] && $svAfterAdmRace === 11, 'Two parallel admin reset processes yield [already_active, sent] and increment session_version once (10 -> 11)');
 
 $conn->query("DELETE FROM users WHERE user_id = $smUid");
+
+// 12. Default administrator credential detection & forced-rotation guards
+assertTrue(isDefaultAdminPasswordHash(hashPassword('admin123')) === true, 'Detects bcrypt hash of default admin123');
+assertTrue(isDefaultAdminPasswordHash(md5('admin123')) === true, 'Detects legacy MD5 hash of default admin123');
+assertTrue(isDefaultAdminPasswordHash(hashPassword('StrongUnique99!')) === false, 'Does not flag strong rotated admin password hash');
+assertTrue(isForbiddenDefaultPassword('admin123') === true && isForbiddenDefaultPassword('ADMIN123') === true, 'Rejects default admin123 regardless of case');
+assertTrue(isForbiddenDefaultPassword('StrongUnique99!') === false, 'Permits non-default strong admin password');
 
 echo "\nUnit test summary: PASSED=$passed FAILED=$failed\n";
 exit($failed > 0 ? 1 : 0);
